@@ -1,0 +1,28 @@
+# Git
+.git/
+
+# Compiled and built files
+*.class
+*.jar
+*.war
+*.ear
+target/
+build/
+out/
+
+# IDE and OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+
+# Environments
+.env
+
+# Dependencies
+.gradle/
+.mvn/
+
+# Others
+logs/
+*.log
