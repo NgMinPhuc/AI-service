@@ -1,0 +1,192 @@
+syntax = "proto3";
+
+package identity;
+
+import "common/common.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/NgMinPhuc/Interview-proto/gen/go/identity;identitypb";
+option java_multiple_files = true;
+option java_package = "com.ngminphuc.interview.proto.identity";
+
+// UserStatus tracks the lifecycle state of a user account.
+enum UserStatus {
+  USER_STATUS_UNSPECIFIED = 0;
+  USER_STATUS_ACTIVE = 1;
+  USER_STATUS_DISABLED = 2;
+  USER_STATUS_DELETED = 3;
+}
+
+// User represents a public user account record without credential secrets or demographic fields.
+message User {
+  string user_id = 1;
+  string email = 2;
+  string display_name = 3;
+  common.Role role = 4;
+  UserStatus status = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp updated_at = 7;
+}
+
+// TokenPair contains an issued JWT access token and opaque refresh token with expirations.
+message TokenPair {
+  string access_token = 1;
+  string refresh_token = 2;
+  google.protobuf.Timestamp access_expires_at = 3;
+  google.protobuf.Timestamp refresh_expires_at = 4;
+  string token_type = 5;
+}
+
+// Jwk represents a public RSA JSON Web Key used by downstream services to verify JWT signatures.
+message Jwk {
+  string kty = 1;
+  string kid = 2;
+  string use = 3;
+  string alg = 4;
+  string n = 5;
+  string e = 6;
+}
+
+// IdentityService manages authentication, user accounts, roles, and service tokens.
+service IdentityService {
+  // Register creates a new candidate account and returns an initial token pair.
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+  // Login authenticates a user by email and password and issues a token pair.
+  rpc Login(LoginRequest) returns (LoginResponse);
+  // Refresh rotates a valid refresh token and issues a new token pair.
+  rpc Refresh(RefreshRequest) returns (RefreshResponse);
+  // Logout revokes the supplied refresh token.
+  rpc Logout(LogoutRequest) returns (LogoutResponse);
+  // GetMe returns the profile of the currently authenticated user.
+  rpc GetMe(GetMeRequest) returns (GetMeResponse);
+  // UpdateProfile updates mutable profile fields for the authenticated user.
+  rpc UpdateProfile(UpdateProfileRequest) returns (UpdateProfileResponse);
+  // ListUsers returns a paginated list of user accounts for administrative views.
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
+  // SetRole updates the authorization role of a target user account.
+  rpc SetRole(SetRoleRequest) returns (SetRoleResponse);
+  // DisableUser disables a target user account and revokes active sessions.
+  rpc DisableUser(DisableUserRequest) returns (DisableUserResponse);
+  // EnableUser re-enables a previously disabled user account.
+  rpc EnableUser(EnableUserRequest) returns (EnableUserResponse);
+  // DeleteAccount deletes the authenticated user's account after password confirmation.
+  rpc DeleteAccount(DeleteAccountRequest) returns (DeleteAccountResponse);
+  // GetJwks returns the active public JSON Web Key Set for JWT verification.
+  rpc GetJwks(GetJwksRequest) returns (GetJwksResponse);
+  // IssueServiceToken authenticates an internal service client and issues a service JWT.
+  rpc IssueServiceToken(IssueServiceTokenRequest) returns (IssueServiceTokenResponse);
+}
+
+message RegisterRequest {
+  string email = 1;
+  string password = 2;
+  string display_name = 3;
+}
+
+message RegisterResponse {
+  User user = 1;
+  TokenPair tokens = 2;
+}
+
+message LoginRequest {
+  string email = 1;
+  string password = 2;
+}
+
+message LoginResponse {
+  User user = 1;
+  TokenPair tokens = 2;
+}
+
+message RefreshRequest {
+  string refresh_token = 1;
+}
+
+message RefreshResponse {
+  TokenPair tokens = 1;
+}
+
+message LogoutRequest {
+  string refresh_token = 1;
+}
+
+message LogoutResponse {}
+
+message GetMeRequest {}
+
+message GetMeResponse {
+  User user = 1;
+}
+
+message UpdateProfileRequest {
+  optional string display_name = 1;
+}
+
+message UpdateProfileResponse {
+  User user = 1;
+}
+
+message ListUsersRequest {
+  common.PageRequest page = 1;
+  optional common.Role role_filter = 2;
+  optional UserStatus status_filter = 3;
+  optional string query = 4;
+}
+
+message ListUsersResponse {
+  repeated User users = 1;
+  common.PageResponse page = 2;
+}
+
+message SetRoleRequest {
+  string user_id = 1;
+  common.Role role = 2;
+}
+
+message SetRoleResponse {
+  User user = 1;
+}
+
+message DisableUserRequest {
+  string user_id = 1;
+  string reason = 2;
+}
+
+message DisableUserResponse {
+  User user = 1;
+}
+
+message EnableUserRequest {
+  string user_id = 1;
+}
+
+message EnableUserResponse {
+  User user = 1;
+}
+
+message DeleteAccountRequest {
+  // Password confirmation required for re-authentication before account deletion.
+  string password = 1;
+}
+
+message DeleteAccountResponse {
+  google.protobuf.Timestamp deleted_at = 1;
+}
+
+message GetJwksRequest {}
+
+message GetJwksResponse {
+  repeated Jwk keys = 1;
+}
+
+message IssueServiceTokenRequest {
+  string client_id = 1;
+  string client_secret = 2;
+  repeated string scopes = 3;
+}
+
+message IssueServiceTokenResponse {
+  string access_token = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  string token_type = 3;
+}

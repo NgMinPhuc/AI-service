@@ -1,0 +1,159 @@
+syntax = "proto3";
+
+package common;
+
+option go_package = "github.com/NgMinPhuc/Interview-proto/gen/go/common;commonpb";
+option java_multiple_files = true;
+option java_package = "com.ngminphuc.interview.proto.common";
+
+// Role defines the authorization role assigned to a user or service principal.
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_CANDIDATE = 1;
+  ROLE_ADMIN = 2;
+  ROLE_SERVICE = 3;
+}
+
+// SkillLevel represents the target or required seniority level for a skill or interview.
+enum SkillLevel {
+  SKILL_LEVEL_UNSPECIFIED = 0;
+  SKILL_LEVEL_JUNIOR = 1;
+  SKILL_LEVEL_MID = 2;
+  SKILL_LEVEL_SENIOR = 3;
+}
+
+// NuggetImportance classifies whether a knowledge nugget is core or supplementary detail.
+enum NuggetImportance {
+  NUGGET_IMPORTANCE_UNSPECIFIED = 0;
+  NUGGET_IMPORTANCE_CORE = 1;
+  NUGGET_IMPORTANCE_DETAIL = 2;
+}
+
+// NuggetLabel indicates the grading verdict for a knowledge nugget against a candidate answer.
+enum NuggetLabel {
+  NUGGET_LABEL_UNSPECIFIED = 0;
+  NUGGET_LABEL_COVERED = 1;
+  NUGGET_LABEL_PARTIAL = 2;
+  NUGGET_LABEL_MISSING = 3;
+  NUGGET_LABEL_CONTRADICTED = 4;
+  NUGGET_LABEL_OUT_OF_EVIDENCE = 5;
+}
+
+// CvPassageType categorizes a parsed section passage extracted from a candidate CV.
+enum CvPassageType {
+  CV_PASSAGE_TYPE_UNSPECIFIED = 0;
+  CV_PASSAGE_TYPE_PROJECT = 1;
+  CV_PASSAGE_TYPE_EXPERIENCE = 2;
+  CV_PASSAGE_TYPE_SUMMARY = 3;
+  CV_PASSAGE_TYPE_EDUCATION = 4;
+  CV_PASSAGE_TYPE_OTHER = 5;
+}
+
+// PolicyAction specifies the pedagogical action selected by the interview policy engine.
+enum PolicyAction {
+  POLICY_ACTION_UNSPECIFIED = 0;
+  POLICY_ACTION_ADVANCE = 1;
+  POLICY_ACTION_PROBE = 2;
+  POLICY_ACTION_DIAGNOSE = 3;
+  POLICY_ACTION_SWITCH_SKILL = 4;
+  POLICY_ACTION_REPEAT = 5;
+  POLICY_ACTION_END_SESSION = 6;
+}
+
+// GuardVerdict reports the input safety guard classification for a candidate answer.
+enum GuardVerdict {
+  GUARD_VERDICT_UNSPECIFIED = 0;
+  GUARD_VERDICT_PASS = 1;
+  GUARD_VERDICT_TOO_SHORT = 2;
+  GUARD_VERDICT_TOO_LONG = 3;
+  GUARD_VERDICT_OFF_TOPIC = 4;
+  GUARD_VERDICT_INJECTION = 5;
+}
+
+// PageRequest specifies cursor-based pagination parameters for list RPCs.
+message PageRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+}
+
+// PageResponse contains pagination metadata returned by list RPCs.
+message PageResponse {
+  string next_page_token = 1;
+  int32 total_size = 2;
+}
+
+// SkillRef identifies a canonical skill in the knowledge base taxonomy.
+message SkillRef {
+  string skill_id = 1;
+  string name = 2;
+}
+
+// ChunkRef references a grounded knowledge base chunk with provenance and attribution metadata.
+message ChunkRef {
+  string chunk_id = 1;
+  string document_id = 2;
+  string document_title = 3;
+  string heading_path = 4;
+  string text = 5;
+  repeated string skill_ids = 6;
+  string source_url = 7;
+  string license = 8;
+  string attribution = 9;
+}
+
+// SkillScore represents a Bayesian Beta-distribution mastery estimate for a skill.
+message SkillScore {
+  double mean = 1;
+  double ci_lower = 2;
+  double ci_upper = 3;
+  double alpha = 4;
+  double beta = 5;
+}
+
+// NuggetEvidence records the grading outcome and supporting evidence for a single nugget.
+message NuggetEvidence {
+  string skill_id = 1;
+  string nugget_id = 2;
+  string nugget_text = 3;
+  NuggetImportance importance = 4;
+  NuggetLabel label = 5;
+  string quote = 6;
+  string card_id = 7;
+  repeated string chunk_ids = 8;
+}
+
+// SkillReport aggregates the final mastery score, nugget evidence, and study resources for a skill.
+message SkillReport {
+  string skill_id = 1;
+  string skill_name = 2;
+  SkillScore score = 3;
+  repeated NuggetEvidence nuggets = 4;
+  repeated ChunkRef study_materials = 5;
+  int32 turns_asked = 6;
+}
+
+// CvPassage represents an extracted text segment from a CV along with its dense embedding.
+message CvPassage {
+  string passage_id = 1;
+  CvPassageType type = 2;
+  string text = 3;
+  repeated float embedding = 4;
+}
+
+// JdSkill represents a skill requirement extracted from a job description.
+message JdSkill {
+  string skill_id = 1;
+  SkillLevel required_level = 2;
+  double weight = 3;
+}
+
+// CandidateProfile combines CV and JD analysis outputs used to personalize an interview session.
+message CandidateProfile {
+  string cv_id = 1;
+  string jd_id = 2;
+  SkillLevel target_level = 3;
+  repeated string cv_skill_ids = 4;
+  repeated JdSkill jd_skills = 5;
+  repeated string gap_skill_ids = 6;
+  repeated CvPassage cv_passages = 7;
+}

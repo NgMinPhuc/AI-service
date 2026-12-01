@@ -1,0 +1,84 @@
+syntax = "proto3";
+
+package ai;
+
+import "ai/session_state.proto";
+import "common/common.proto";
+
+option go_package = "github.com/NgMinPhuc/Interview-proto/gen/go/ai;aipb";
+option java_multiple_files = true;
+option java_package = "com.ngminphuc.interview.proto.ai";
+
+// SessionService is the internal-only stateless interview engine called by Interview-service.
+service SessionService {
+  // InitSession initializes a new SessionState from the candidate profile and selects the first card.
+  rpc InitSession(InitSessionRequest) returns (InitSessionResponse);
+
+  // ConductTurn runs input guard, retrieval-augmented grading, and deterministic policy update.
+  // Called as a unary RPC with a caller-enforced deadline.
+  rpc ConductTurn(ConductTurnRequest) returns (ConductTurnResponse);
+
+  // BuildReport computes the final skill scores, evidence, and study materials from SessionState.
+  rpc BuildReport(BuildReportRequest) returns (BuildReportResponse);
+}
+
+message InitSessionRequest {
+  string session_id = 1;
+  common.CandidateProfile profile = 2;
+  // previously_asked_card_ids are card IDs asked in the candidate's prior sessions.
+  // AI merges these IDs into SessionState.asked_card_ids on initialization so prior-session
+  // cards are not repeated.
+  repeated string previously_asked_card_ids = 3;
+  // Optional turn cap override for ablation/testing; 0 uses AI policy default (15 turns).
+  int32 max_turns = 4;
+}
+
+message InitSessionResponse {
+  SessionState state = 1;
+  string first_question = 2;
+  ActiveCardState first_card = 3;
+  repeated common.SkillRef out_of_kb_skills = 4;
+  repeated common.ChunkRef first_question_sources = 5;
+}
+
+message ConductTurnRequest {
+  // request_id uniquely identifies a turn request for idempotency and trace correlation.
+  string request_id = 1;
+  SessionState state = 2;
+  string answer_text = 3;
+}
+
+// TurnTraceSummary reports non-PII latency, token, and cost telemetry for a turn.
+message TurnTraceSummary {
+  string trace_id = 1;
+  uint32 prompt_tokens = 2;
+  uint32 completion_tokens = 3;
+  uint32 latency_ms = 4;
+  double estimated_cost_usd = 5;
+}
+
+message ConductTurnResponse {
+  SessionState state = 1;
+  common.GuardVerdict guard_verdict = 2;
+  string guard_message = 3;
+  common.PolicyAction action = 4;
+  repeated common.NuggetEvidence turn_evidences = 5;
+  string next_question = 6;
+  ActiveCardState next_card = 7;
+  bool session_finished = 8;
+  TurnTraceSummary trace = 9;
+  repeated common.ChunkRef retrieved_sources = 10;
+  repeated common.ChunkRef next_question_sources = 11;
+}
+
+message BuildReportRequest {
+  SessionState state = 1;
+}
+
+message BuildReportResponse {
+  string session_id = 1;
+  double overall_score = 2;
+  repeated common.SkillReport skill_reports = 3;
+  repeated common.SkillRef out_of_kb_skills = 4;
+  int32 total_turns = 5;
+}

@@ -1,0 +1,63 @@
+# Server-side guardrails: local git hooks can be skipped with --no-verify, CI cannot.
+name: guardrails
+
+on:
+  pull_request:
+  push:
+    branches: [main, master, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  commit-messages:
+    name: Commit messages follow the git-commit skill
+    # Dependabot commits carry no Refs: or matching Signed-off-by; its PR titles are checked instead (build(deps) prefix).
+    # Match the PR author, not github.actor: a maintainer pushing a fix to a Dependabot branch becomes the actor.
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check every commit in the PR
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=0
+          for sha in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            git log -1 --format=%B "$sha" > /tmp/msg
+            # Author, not committer: rebases and web-UI commits change the committer, not the person responsible
+            ident=$(git log -1 --format='%an <%ae>' "$sha")
+            # GitHub squash-merge commits are skipped by the hook only if GitHub signed them (not forgeable)
+            committer=$(git log -1 --format='%cn <%ce>' "$sha"); verified=false
+            if [ "$committer" = "GitHub <noreply@github.com>" ]; then
+              verified=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha" --jq .commit.verification.verified)
+            fi
+            echo "::group::$(git log -1 --format='%h %s' "$sha")"
+            if ! COMMIT_MSG_IDENT="$ident" COMMIT_MSG_COMMITTER="$committer" COMMIT_MSG_VERIFIED="$verified" bash .githooks/commit-msg /tmp/msg; then
+              echo "::error::Commit $sha does not follow the /gryffindor:git-commit skill"
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit $status
+
+  claude-config:
+    name: Agent / rule / skill files are valid
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Validate frontmatter and settings
+        # In the kit repo, run the checker from source; elsewhere, the copy that init installed.
+        run: |
+          if grep -qs '^module github.com/NgMinPhuc/NgMinPhuc-kidt$' go.mod; then
+            go run ./cmd/kit validate
+          else
+            (cd .github/kit-validate && go run . "$GITHUB_WORKSPACE")
+          fi

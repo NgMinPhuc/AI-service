@@ -1,0 +1,101 @@
+"""Application configuration via environment variables (pydantic-settings)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    app_env: str = Field(..., min_length=1, alias="APP_ENV")
+    grpc_port: int = Field(default=8103, alias="GRPC_PORT")
+    database_url: str = Field(
+        default="postgresql://ai_app:dev_ai_pw@localhost:5432/ai",
+        alias="DATABASE_URL",
+    )
+    identity_grpc_addr: str = Field(default="localhost:8101", alias="IDENTITY_GRPC_ADDR")
+    jwt_expected_issuer: str = Field(default="", alias="JWT_EXPECTED_ISSUER")
+    jwt_expected_audience: str = Field(default="", alias="JWT_EXPECTED_AUDIENCE")
+
+    skills_taxonomy_path: Path = Field(
+        default=Path("taxonomy/skills.yaml"),
+        alias="SKILLS_TAXONOMY_PATH",
+    )
+    migrations_dir: Path = Field(
+        default=Path("migrations"),
+        alias="MIGRATIONS_DIR",
+    )
+
+    # AWS Bedrock models (L1 grading, L2 card generation, L3 verification, reranker)
+    aws_region: str = Field(default="ap-southeast-1", alias="AWS_REGION")
+    l1_model_id: str = Field(default="anthropic.claude-haiku-5-5", alias="L1_MODEL_ID")
+    l2_model_id: str = Field(default="anthropic.claude-sonnet-4-6", alias="L2_MODEL_ID")
+    l3_model_id: str = Field(default="amazon.nova-pro-v1:0", alias="L3_MODEL_ID")
+    rerank_model_id: str = Field(default="cohere.rerank-v3-5:0", alias="RERANK_MODEL_ID")
+
+    # Self-hosted embedding model (mounted volume in Docker)
+    embed_model_path: Path = Field(
+        default=Path("/models/Qwen3-Embedding-0.6B"),
+        alias="EMBED_MODEL_PATH",
+    )
+    embed_dim: int = Field(default=512, alias="EMBED_DIM", ge=1)
+
+    # Policy & retrieval thresholds (tau, tau_off, theta, k)
+    policy_tau: float = Field(default=0.65, alias="POLICY_TAU", ge=0.0, le=1.0)
+    policy_tau_off: float = Field(default=0.35, alias="POLICY_TAU_OFF", ge=0.0, le=1.0)
+    policy_theta: float = Field(default=0.50, alias="POLICY_THETA", ge=0.0, le=1.0)
+    retrieval_top_k: int = Field(default=8, alias="RETRIEVAL_TOP_K", ge=1)
+
+    # Daily LLM cost ceiling (USD, enforced per UTC day)
+    llm_daily_budget_usd: float = Field(default=10.0, alias="LLM_DAILY_BUDGET_USD", ge=0.0)
+
+    # Jev (G1 input guard)
+    jev_api_url: str = Field(default="", alias="JEV_API_URL")
+    jev_api_key: str = Field(default="", alias="JEV_API_KEY")
+    jev_timeout_seconds: float = Field(default=15.0, alias="JEV_TIMEOUT_SECONDS", gt=0.0)
+
+    # Deterministic fake adapters (only allowed when APP_ENV == "dev")
+    embed_fake: bool = Field(default=False, alias="EMBED_FAKE")
+    llm_fake: bool = Field(default=False, alias="LLM_FAKE")
+    verifier_fake: bool = Field(default=False, alias="VERIFIER_FAKE")
+    rerank_fake: bool = Field(default=False, alias="RERANK_FAKE")
+    guard_fake: bool = Field(default=False, alias="GUARD_FAKE")
+
+    # Observability
+    otel_exporter_otlp_endpoint: str = Field(default="", alias="OTEL_EXPORTER_OTLP_ENDPOINT")
+    otel_service_name: str = Field(default="ai-service", alias="OTEL_SERVICE_NAME")
+    log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+
+    @property
+    def is_dev(self) -> bool:
+        return self.app_env.strip().lower() == "dev"
+
+    @model_validator(mode="after")
+    def _reject_fakes_outside_dev(self) -> Settings:
+        if not self.is_dev:
+            enabled_fakes = [
+                name
+                for name, enabled in (
+                    ("EMBED_FAKE", self.embed_fake),
+                    ("LLM_FAKE", self.llm_fake),
+                    ("VERIFIER_FAKE", self.verifier_fake),
+                    ("RERANK_FAKE", self.rerank_fake),
+                    ("GUARD_FAKE", self.guard_fake),
+                )
+                if enabled
+            ]
+            if enabled_fakes:
+                flags = ", ".join(enabled_fakes)
+                raise ValueError(
+                    f"Fake flags ({flags}) are forbidden when APP_ENV={self.app_env!r} (dev only)"
+                )
+        return self

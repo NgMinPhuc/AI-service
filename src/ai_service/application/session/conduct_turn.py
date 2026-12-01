@@ -1,0 +1,692 @@
+"""Online turn orchestration: code guard -> parallel (embed+retrieve+rerank, G1) -> L1 -> policy."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import inspect
+import logging
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field, replace
+from enum import StrEnum
+
+from opentelemetry import trace
+
+from ai_service.application.session.grade_context import (
+    L1_PROMPT_VERSION,
+    build_l1_grade_context,
+    parse_l1_grades,
+)
+from ai_service.application.session.lead_in import (
+    DEFAULT_LEAD_IN_THRESHOLD,
+    format_question_with_lead_in,
+    select_lead_in,
+)
+from ai_service.application.session.policy import apply_turn_policy
+from ai_service.domain.errors import ExternalServiceError, ValidationError
+from ai_service.domain.models import (
+    Chunk,
+    GuardVerdict,
+    ParentChunk,
+    TurnCost,
+    TurnTrace,
+)
+from ai_service.domain.policy import (
+    ActiveCardState,
+    CardPicker,
+    CvPassage,
+    NuggetEvidence,
+    PolicyAction,
+    PolicyConfig,
+    SessionState,
+)
+from ai_service.domain.ports import (
+    Embedder,
+    GuardClient,
+    LLMClient,
+    Reranker,
+    Retriever,
+    TraceRepository,
+)
+
+logger = logging.getLogger(__name__)
+_tracer = trace.get_tracer("ai-service.session")
+
+DEFAULT_MIN_ANSWER_TOKENS = 3
+DEFAULT_MAX_ANSWER_TOKENS = 800
+DEFAULT_RETRIEVE_TOP_K = 20
+DEFAULT_EVIDENCE_TOP_N = 3
+DEFAULT_TAU_OFF = 0.35
+
+ChunkResolver = Callable[[Sequence[str]], Awaitable[dict[str, Chunk]]]
+ParentChunkResolver = Callable[[Sequence[str]], Awaitable[list[ParentChunk]]]
+
+
+class TurnGuardVerdict(StrEnum):
+    """Turn-level guard verdict mapped to common_pb2.GuardVerdict."""
+
+    PASS = "pass"
+    TOO_SHORT = "too_short"
+    TOO_LONG = "too_long"
+    OFF_TOPIC = "off_topic"
+    INJECTION = "injection"
+
+
+@dataclass(frozen=True)
+class TurnTraceSummaryData:
+    """Non-PII telemetry summary returned to Interview-service."""
+
+    trace_id: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    latency_ms: int = 0
+    estimated_cost_usd: float = 0.0
+    prompt_version: str = L1_PROMPT_VERSION
+    step_latencies_ms: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ConductTurnResult:
+    """Outcome of ConductTurn ready for protobuf serialization."""
+
+    state: SessionState
+    guard_verdict: TurnGuardVerdict
+    guard_message: str
+    action: PolicyAction
+    turn_evidences: tuple[NuggetEvidence, ...]
+    next_question: str
+    session_finished: bool
+    trace: TurnTraceSummaryData
+    retrieved_sources: tuple[Chunk, ...] = ()
+    next_question_sources: tuple[Chunk, ...] = ()
+
+
+def check_code_guard(
+    answer_text: str,
+    *,
+    min_tokens: int = DEFAULT_MIN_ANSWER_TOKENS,
+    max_tokens: int = DEFAULT_MAX_ANSWER_TOKENS,
+) -> tuple[TurnGuardVerdict, str]:
+    """Fast, zero-model length guard on whitespace-tokenized candidate answer."""
+    tokens = answer_text.strip().split()
+    count = len(tokens)
+    if count < min_tokens:
+        return (
+            TurnGuardVerdict.TOO_SHORT,
+            f"Your answer is too short ({count} words). Please elaborate on your reasoning.",
+        )
+    if count > max_tokens:
+        return (
+            TurnGuardVerdict.TOO_LONG,
+            f"Your answer exceeds the maximum length ({count} > {max_tokens} words). "
+            "Please summarize the key points.",
+        )
+    return TurnGuardVerdict.PASS, ""
+
+
+def _sha256_hex(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _card_chunk_ids(card: ActiveCardState) -> list[str]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for nugget in card.nuggets:
+        for cid in nugget.chunk_ids:
+            if cid and cid not in seen:
+                seen.add(cid)
+                ordered.append(cid)
+    return ordered
+
+
+def _find_cv_passage(state: SessionState, passage_id: str) -> CvPassage | None:
+    if not passage_id:
+        return None
+    for p in state.profile.cv_passages:
+        if p.passage_id == passage_id:
+            return p
+    return None
+
+
+def _synthesize_card_chunks(card: ActiveCardState, resolved: dict[str, Chunk]) -> list[Chunk]:
+    """Build card-side chunks for the single rerank call (real KB chunks or nugget fallback)."""
+    chunks: list[Chunk] = []
+    seen: set[str] = set()
+    for cid in _card_chunk_ids(card):
+        if cid in resolved and cid not in seen:
+            seen.add(cid)
+            chunks.append(resolved[cid])
+    if chunks:
+        return chunks
+
+    # Fallback when card chunks are not in the KB store: synthesize from card question + nuggets.
+    fallback_text = " ".join([card.question_text, *(n.text for n in card.nuggets)]).strip()
+    if not fallback_text:
+        return []
+    return [
+        Chunk(
+            chunk_id=f"__card__:{card.card_id}",
+            document_id=card.card_id,
+            parent_id=None,
+            index_text=fallback_text,
+            heading_path=card.skill_id,
+            skills=(card.skill_id,),
+        )
+    ]
+
+
+async def conduct_turn(
+    *,
+    request_id: str,
+    state: SessionState,
+    answer_text: str,
+    card_picker: CardPicker,
+    embedder: Embedder,
+    retriever: Retriever,
+    reranker: Reranker,
+    llm_client: LLMClient,
+    guard_client: GuardClient,
+    l1_model_id: str,
+    trace_repo: TraceRepository | None = None,
+    chunk_resolver: ChunkResolver | None = None,
+    parent_chunk_resolver: ParentChunkResolver | None = None,
+    policy_config: PolicyConfig | None = None,
+    tau_off: float = DEFAULT_TAU_OFF,
+    lead_in_threshold: float = DEFAULT_LEAD_IN_THRESHOLD,
+    min_answer_tokens: int = DEFAULT_MIN_ANSWER_TOKENS,
+    max_answer_tokens: int = DEFAULT_MAX_ANSWER_TOKENS,
+    retrieve_top_k: int = DEFAULT_RETRIEVE_TOP_K,
+) -> ConductTurnResult:
+    """Execute one stateless online interview turn (Plan 005 Steps 3-9)."""
+    if not request_id.strip():
+        raise ValidationError("request_id must not be empty")
+
+    turn_start = time.perf_counter()
+    trace_id = uuid.uuid4().hex
+    step_ms: dict[str, int] = {}
+    answer_sha256 = _sha256_hex(answer_text)
+    request_id_hash = _sha256_hex(request_id)
+
+    if state.session_finished or state.current_card is None:
+        finished = replace(
+            state,
+            current_card=None,
+            session_finished=True,
+            last_action=PolicyAction.END_SESSION,
+        )
+        total_ms = int((time.perf_counter() - turn_start) * 1000)
+        summary = TurnTraceSummaryData(
+            trace_id=trace_id,
+            latency_ms=total_ms,
+            step_latencies_ms=step_ms,
+        )
+        return ConductTurnResult(
+            state=finished,
+            guard_verdict=TurnGuardVerdict.PASS,
+            guard_message="",
+            action=PolicyAction.END_SESSION,
+            turn_evidences=(),
+            next_question="",
+            session_finished=True,
+            trace=summary,
+        )
+
+    active_card = state.current_card
+
+    # Step 3: Code guard (length check, zero model calls).
+    with _tracer.start_as_current_span("turn.code_guard"):
+        t0 = time.perf_counter()
+        code_verdict, code_msg = check_code_guard(
+            answer_text,
+            min_tokens=min_answer_tokens,
+            max_tokens=max_answer_tokens,
+        )
+        step_ms["code_guard"] = int((time.perf_counter() - t0) * 1000)
+
+    if code_verdict != TurnGuardVerdict.PASS:
+        return await _finish_guard_blocked(
+            trace_id=trace_id,
+            request_id_hash=request_id_hash,
+            session_id=state.session_id,
+            answer_sha256=answer_sha256,
+            state=state,
+            card_picker=card_picker,
+            guard_verdict=code_verdict,
+            guard_message=code_msg,
+            policy_config=policy_config,
+            lead_in_threshold=lead_in_threshold,
+            chunk_resolver=chunk_resolver,
+            trace_repo=trace_repo,
+            turn_start=turn_start,
+            step_ms=step_ms,
+            retrieved_sources=(),
+        )
+
+    # Steps 4 & 5: Run Jev G1 and (embed -> hybrid retrieve -> single rerank) in parallel.
+    async def _run_g1() -> tuple[GuardVerdict, str]:
+        with _tracer.start_as_current_span("turn.guard_g1"):
+            t0 = time.perf_counter()
+            try:
+                verdict, reason = await guard_client.check_input(answer_text)
+            except ExternalServiceError:
+                raise
+            except Exception as exc:
+                raise ExternalServiceError(f"G1 guard failed: {exc}") from exc
+            finally:
+                step_ms["g1"] = int((time.perf_counter() - t0) * 1000)
+            return verdict, reason
+
+    async def _run_retrieval_and_rerank() -> tuple[bool, list[Chunk]]:
+        # 1. Embed answer
+        query_vector: list[float] | None = None
+        with _tracer.start_as_current_span("turn.embed"):
+            t0 = time.perf_counter()
+            try:
+                vectors = await embedder.embed_texts([answer_text])
+                query_vector = vectors[0] if vectors else None
+            except ExternalServiceError:
+                raise
+            except Exception as exc:
+                raise ExternalServiceError(f"Embedder failed: {exc}") from exc
+            finally:
+                step_ms["embed"] = int((time.perf_counter() - t0) * 1000)
+
+        # 2. Hybrid retrieve top-20 filtered by active card skill
+        with _tracer.start_as_current_span("turn.retrieve"):
+            t0 = time.perf_counter()
+            try:
+                retrieved = await _call_retriever_search(
+                    retriever,
+                    answer_text,
+                    skill_ids=[active_card.skill_id],
+                    top_k=retrieve_top_k,
+                    query_vector=query_vector,
+                )
+            except ExternalServiceError:
+                raise
+            except Exception as exc:
+                raise ExternalServiceError(f"Retriever failed: {exc}") from exc
+            finally:
+                step_ms["retrieve"] = int((time.perf_counter() - t0) * 1000)
+
+        # Resolve card-side chunks
+        card_cids = _card_chunk_ids(active_card)
+        resolved_card_chunks: dict[str, Chunk] = {}
+        if chunk_resolver is not None and card_cids:
+            resolved_card_chunks = await chunk_resolver(card_cids)
+        card_chunks = _synthesize_card_chunks(active_card, resolved_card_chunks)
+        card_cid_set = {c.chunk_id for c in card_chunks}
+
+        # Union (card_chunks U top_20), deduplicated by chunk_id
+        combined: list[Chunk] = []
+        seen_ids: set[str] = set()
+        for chunk in (*card_chunks, *retrieved):
+            if chunk.chunk_id not in seen_ids:
+                seen_ids.add(chunk.chunk_id)
+                combined.append(chunk)
+
+        if not combined:
+            step_ms["rerank"] = 0
+            return False, []
+
+        # 3. Single rerank call over (card_chunks U top_20)
+        with _tracer.start_as_current_span("turn.rerank"):
+            t0 = time.perf_counter()
+            try:
+                reranked = await reranker.rerank(
+                    answer_text,
+                    combined,
+                    top_n=len(combined),
+                )
+            except ExternalServiceError:
+                raise
+            except Exception as exc:
+                raise ExternalServiceError(f"Reranker failed: {exc}") from exc
+            finally:
+                step_ms["rerank"] = int((time.perf_counter() - t0) * 1000)
+
+        card_scores = [c.score for c in reranked if c.chunk_id in card_cid_set]
+        evidence = [c for c in reranked if c.chunk_id not in card_cid_set][
+            :DEFAULT_EVIDENCE_TOP_N
+        ]
+        is_off_topic = bool(card_scores) and max(card_scores) < tau_off
+        return is_off_topic, evidence
+
+    (g1_verdict, g1_reason), (is_off_topic, evidence_chunks) = await asyncio.gather(
+        _run_g1(),
+        _run_retrieval_and_rerank(),
+    )
+
+    if g1_verdict == GuardVerdict.BLOCK:
+        msg = (
+            "Your response was flagged by our safety filter. "
+            "Please answer the interview question directly."
+        )
+        if g1_reason:
+            msg = f"{msg} ({g1_reason})"
+        return await _finish_guard_blocked(
+            trace_id=trace_id,
+            request_id_hash=request_id_hash,
+            session_id=state.session_id,
+            answer_sha256=answer_sha256,
+            state=state,
+            card_picker=card_picker,
+            guard_verdict=TurnGuardVerdict.INJECTION,
+            guard_message=msg,
+            policy_config=policy_config,
+            lead_in_threshold=lead_in_threshold,
+            chunk_resolver=chunk_resolver,
+            trace_repo=trace_repo,
+            turn_start=turn_start,
+            step_ms=step_ms,
+            retrieved_sources=tuple(evidence_chunks),
+        )
+
+    if is_off_topic:
+        return await _finish_guard_blocked(
+            trace_id=trace_id,
+            request_id_hash=request_id_hash,
+            session_id=state.session_id,
+            answer_sha256=answer_sha256,
+            state=state,
+            card_picker=card_picker,
+            guard_verdict=TurnGuardVerdict.OFF_TOPIC,
+            guard_message=(
+                "Your answer appears off-topic for the current question. "
+                "Please focus on the technical topic being asked."
+            ),
+            policy_config=policy_config,
+            lead_in_threshold=lead_in_threshold,
+            chunk_resolver=chunk_resolver,
+            trace_repo=trace_repo,
+            turn_start=turn_start,
+            step_ms=step_ms,
+            retrieved_sources=tuple(evidence_chunks),
+        )
+
+    # Step 6: Build versioned L1 grade context (no PII) & call L1 LLM.
+    parent_chunks: list[ParentChunk] = []
+    if parent_chunk_resolver is not None:
+        parent_ids = [c.parent_id for c in evidence_chunks if c.parent_id]
+        if parent_ids:
+            parent_chunks = await parent_chunk_resolver(parent_ids)
+
+    cv_passage = _find_cv_passage(state, active_card.cv_passage_id)
+    prompt = build_l1_grade_context(
+        question_text=active_card.question_text,
+        answer_text=answer_text,
+        nuggets=active_card.nuggets,
+        parent_chunks=parent_chunks,
+        evidence_chunks=evidence_chunks,
+        cv_passage=cv_passage,
+    )
+
+    with _tracer.start_as_current_span("turn.grade_l1") as span:
+        span.set_attribute("ai.prompt_version", prompt.prompt_version)
+        span.set_attribute("ai.model_id", l1_model_id)
+        t0 = time.perf_counter()
+        try:
+            payload, llm_cost = await llm_client.generate_json(
+                system_prompt=prompt.system_prompt,
+                user_prompt=prompt.user_prompt,
+                model_id=l1_model_id,
+                max_tokens=1024,
+            )
+        except ExternalServiceError:
+            raise
+        except Exception as exc:
+            raise ExternalServiceError(f"L1 grader failed: {exc}") from exc
+        finally:
+            step_ms["l1"] = int((time.perf_counter() - t0) * 1000)
+
+    grades = parse_l1_grades(payload, active_card.nuggets)
+
+    # Step 7: Policy transition + lead-in for next card.
+    with _tracer.start_as_current_span("turn.policy"):
+        t0 = time.perf_counter()
+        policy_res = await apply_turn_policy(
+            state=state,
+            card_picker=card_picker,
+            grades=grades,
+            guard_blocked=False,
+            config=policy_config,
+        )
+        step_ms["policy"] = int((time.perf_counter() - t0) * 1000)
+
+    next_state = policy_res.state
+    next_question = ""
+    next_sources: tuple[Chunk, ...] = ()
+
+    if not next_state.session_finished and next_state.current_card is not None:
+        with _tracer.start_as_current_span("turn.lead_in"):
+            t0 = time.perf_counter()
+            card_emb = policy_res.next_card.embedding if policy_res.next_card else None
+            lead = select_lead_in(
+                card_emb,
+                next_state.profile.cv_passages,
+                threshold=lead_in_threshold,
+            )
+            updated_card = replace(
+                next_state.current_card,
+                lead_in_text=lead.lead_in_text,
+                cv_passage_id=lead.cv_passage_id,
+            )
+            next_state = replace(next_state, current_card=updated_card)
+            next_question = format_question_with_lead_in(
+                updated_card.lead_in_text,
+                updated_card.question_text,
+            )
+            step_ms["lead_in"] = int((time.perf_counter() - t0) * 1000)
+
+        next_sources = await _resolve_card_sources(updated_card, chunk_resolver)
+
+    total_ms = int((time.perf_counter() - turn_start) * 1000)
+    await _record_trace(
+        trace_repo=trace_repo,
+        trace_id=trace_id,
+        request_id_hash=request_id_hash,
+        session_id=state.session_id,
+        answer_sha256=answer_sha256,
+        guard_verdict=GuardVerdict.ALLOW,
+        cost=llm_cost,
+        total_ms=total_ms,
+        model_id=llm_cost.model_id or l1_model_id,
+    )
+
+    summary = TurnTraceSummaryData(
+        trace_id=trace_id,
+        prompt_tokens=llm_cost.prompt_tokens,
+        completion_tokens=llm_cost.completion_tokens,
+        latency_ms=total_ms,
+        estimated_cost_usd=llm_cost.estimated_cost_usd,
+        prompt_version=prompt.prompt_version,
+        step_latencies_ms=step_ms,
+    )
+    return ConductTurnResult(
+        state=next_state,
+        guard_verdict=TurnGuardVerdict.PASS,
+        guard_message="",
+        action=policy_res.action,
+        turn_evidences=policy_res.turn_evidences,
+        next_question=next_question,
+        session_finished=next_state.session_finished,
+        trace=summary,
+        retrieved_sources=tuple(evidence_chunks),
+        next_question_sources=next_sources,
+    )
+
+
+async def _finish_guard_blocked(
+    *,
+    trace_id: str,
+    request_id_hash: str,
+    session_id: str,
+    answer_sha256: str,
+    state: SessionState,
+    card_picker: CardPicker,
+    guard_verdict: TurnGuardVerdict,
+    guard_message: str,
+    policy_config: PolicyConfig | None,
+    lead_in_threshold: float,
+    chunk_resolver: ChunkResolver | None,
+    trace_repo: TraceRepository | None,
+    turn_start: float,
+    step_ms: dict[str, int],
+    retrieved_sources: tuple[Chunk, ...],
+) -> ConductTurnResult:
+    with _tracer.start_as_current_span("turn.policy"):
+        t0 = time.perf_counter()
+        policy_res = await apply_turn_policy(
+            state=state,
+            card_picker=card_picker,
+            guard_blocked=True,
+            config=policy_config,
+        )
+        step_ms["policy"] = int((time.perf_counter() - t0) * 1000)
+
+    next_state = policy_res.state
+    next_question = ""
+    next_sources: tuple[Chunk, ...] = ()
+
+    if not next_state.session_finished and next_state.current_card is not None:
+        if policy_res.action != PolicyAction.REPEAT and policy_res.next_card is not None:
+            lead = select_lead_in(
+                policy_res.next_card.embedding,
+                next_state.profile.cv_passages,
+                threshold=lead_in_threshold,
+            )
+            updated_card = replace(
+                next_state.current_card,
+                lead_in_text=lead.lead_in_text,
+                cv_passage_id=lead.cv_passage_id,
+            )
+            next_state = replace(next_state, current_card=updated_card)
+
+        assert next_state.current_card is not None
+        next_question = format_question_with_lead_in(
+            next_state.current_card.lead_in_text,
+            next_state.current_card.question_text,
+        )
+        next_sources = await _resolve_card_sources(next_state.current_card, chunk_resolver)
+
+    total_ms = int((time.perf_counter() - turn_start) * 1000)
+    await _record_trace(
+        trace_repo=trace_repo,
+        trace_id=trace_id,
+        request_id_hash=request_id_hash,
+        session_id=session_id,
+        answer_sha256=answer_sha256,
+        guard_verdict=GuardVerdict.BLOCK,
+        cost=TurnCost(),
+        total_ms=total_ms,
+        model_id="",
+    )
+
+    summary = TurnTraceSummaryData(
+        trace_id=trace_id,
+        latency_ms=total_ms,
+        step_latencies_ms=step_ms,
+    )
+    return ConductTurnResult(
+        state=next_state,
+        guard_verdict=guard_verdict,
+        guard_message=guard_message,
+        action=policy_res.action,
+        turn_evidences=policy_res.turn_evidences,
+        next_question=next_question,
+        session_finished=next_state.session_finished,
+        trace=summary,
+        retrieved_sources=retrieved_sources,
+        next_question_sources=next_sources,
+    )
+
+
+async def _resolve_card_sources(
+    card: ActiveCardState,
+    chunk_resolver: ChunkResolver | None,
+) -> tuple[Chunk, ...]:
+    cids = _card_chunk_ids(card)
+    if not cids or chunk_resolver is None:
+        return ()
+    resolved = await chunk_resolver(cids)
+    return tuple(resolved[cid] for cid in cids if cid in resolved)
+
+
+async def _call_retriever_search(
+    retriever: Retriever,
+    query: str,
+    *,
+    skill_ids: list[str] | None,
+    top_k: int,
+    query_vector: list[float] | None,
+) -> list[Chunk]:
+    """Call `retriever.search` passing `query_vector` when supported by the implementation."""
+    params = inspect.signature(retriever.search).parameters
+    accepts_qv = "query_vector" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    if accepts_qv:
+        return await retriever.search(
+            query,
+            skill_ids=skill_ids,
+            top_k=top_k,
+            query_vector=query_vector,
+        )
+    return await retriever.search(
+        query,
+        skill_ids=skill_ids,
+        top_k=top_k,
+    )
+
+
+async def _record_trace(
+    *,
+    trace_repo: TraceRepository | None,
+    trace_id: str,
+    request_id_hash: str,
+    session_id: str,
+    answer_sha256: str,
+    guard_verdict: GuardVerdict,
+    cost: TurnCost,
+    total_ms: int,
+    model_id: str,
+) -> None:
+    if trace_repo is None:
+        return
+    with _tracer.start_as_current_span("turn.trace_record"):
+        try:
+            await trace_repo.record_turn_trace(
+                TurnTrace(
+                    trace_id=trace_id,
+                    request_id=request_id_hash,
+                    session_id=session_id,
+                    answer_sha256=answer_sha256,
+                    guard_verdict=guard_verdict,
+                    prompt_tokens=cost.prompt_tokens,
+                    completion_tokens=cost.completion_tokens,
+                    estimated_cost_usd=cost.estimated_cost_usd,
+                    latency_ms=total_ms,
+                    model_id=model_id,
+                )
+            )
+        except Exception:
+            logger.warning(
+                "Failed to record turn trace (trace_id=%s, session_id=%s)",
+                trace_id,
+                session_id,
+                exc_info=True,
+            )
+        if model_id and (
+            cost.prompt_tokens > 0 or cost.completion_tokens > 0 or cost.estimated_cost_usd > 0.0
+        ):
+            try:
+                await trace_repo.record_llm_usage(model_id=model_id, cost=cost)
+            except Exception:
+                logger.warning(
+                    "Failed to record LLM usage (trace_id=%s, model_id=%s)",
+                    trace_id,
+                    model_id,
+                    exc_info=True,
+                )

@@ -1,0 +1,79 @@
+syntax = "proto3";
+
+package ai;
+
+import "common/common.proto";
+
+option go_package = "github.com/NgMinPhuc/Interview-proto/gen/go/ai;aipb";
+option java_multiple_files = true;
+option java_package = "com.ngminphuc.interview.proto.ai";
+
+// CardKind classifies interview question cards in the card bank.
+enum CardKind {
+  CARD_KIND_UNSPECIFIED = 0;
+  CARD_KIND_MAIN = 1;
+  CARD_KIND_PROBE = 2;
+  CARD_KIND_DIAGNOSE = 3;
+}
+
+// BetaParams stores the Beta(alpha, beta) posterior parameters for a skill.
+message BetaParams {
+  double alpha = 1;
+  double beta = 2;
+}
+
+// CardNuggetSnapshot captures the rubric nugget attached to an active card
+// so an in-progress session remains consistent even if a card is later edited or rejected.
+message CardNuggetSnapshot {
+  string nugget_id = 1;
+  string text = 2;
+  common.NuggetImportance importance = 3;
+  repeated string chunk_ids = 4;
+}
+
+// ActiveCardState holds the currently asked card and its personalized CV lead-in.
+message ActiveCardState {
+  string card_id = 1;
+  string skill_id = 2;
+  CardKind kind = 3;
+  int32 difficulty = 4;
+  string question_text = 5;
+  string lead_in_text = 6;
+  string cv_passage_id = 7;
+  repeated CardNuggetSnapshot nuggets = 8;
+  string target_nugget_id = 9;
+}
+
+// SkillState tracks per-skill belief, turns asked, and collected evidence.
+message SkillState {
+  string skill_id = 1;
+  BetaParams beta = 2;
+  int32 turns_asked = 3;
+  int32 current_difficulty = 4;
+  repeated string seen_chunk_ids = 5;
+  repeated common.NuggetEvidence evidences = 6;
+  repeated string study_chunk_ids = 7;
+}
+
+// SessionState is the opaque, versioned interview state owned by AI-service schema
+// and persisted as a blob by Interview-service (ADR-0002).
+message SessionState {
+  // schema_version MUST remain field 1 for forward/backward compatibility checks (ADR-0002).
+  uint32 schema_version = 1;
+  string session_id = 2;
+  common.CandidateProfile profile = 3;
+  repeated string skill_queue = 4;
+  int32 current_skill_index = 5;
+  repeated string out_of_kb_skill_ids = 6;
+  map<string, SkillState> skill_states = 7;
+  ActiveCardState current_card = 8;
+  int32 total_turns = 9;
+  int32 max_turns = 10;
+  int32 consecutive_guard_blocks = 11;
+  // asked_card_ids tracks all cards asked in this session. During InitSession, AI merges
+  // InitSessionRequest.previously_asked_card_ids into asked_card_ids so prior-session cards
+  // are not repeated.
+  repeated string asked_card_ids = 12;
+  bool session_finished = 13;
+  common.PolicyAction last_action = 14;
+}

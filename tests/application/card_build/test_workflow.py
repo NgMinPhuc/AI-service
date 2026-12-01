@@ -1,0 +1,659 @@
+"""Unit tests for the Corrective RAG card-build LangGraph workflow and runner."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from ai_service.application.card_build import (
+    CardBuildConfig,
+    CardBuildDeps,
+    CardBuildRunner,
+    build_card_graph,
+    has_term_overlap,
+    plan_targets,
+)
+from ai_service.application.card_build.nodes import (
+    node_plan,
+    node_revise,
+    node_verify,
+)
+from ai_service.cli import main as cli_main
+from ai_service.domain.errors import BudgetExceededError
+from ai_service.domain.models import (
+    BuildJobStatus,
+    Card,
+    CardKind,
+    Chunk,
+    L3Verdict,
+    TurnCost,
+)
+from ai_service.infrastructure.postgres.card_bank import InMemoryCardBank
+from ai_service.infrastructure.postgres.job_repo import InMemoryJobRepository
+
+
+def _make_chunk(
+    chunk_id: str,
+    text: str,
+    *,
+    heading_path: str = "Python > Asyncio",
+    skill: str = "python",
+    score: float = 0.85,
+    tier: int = 2,
+    split: str = "train",
+) -> Chunk:
+    return Chunk(
+        chunk_id=chunk_id,
+        document_id="doc_1",
+        parent_id="par_1",
+        index_text=text,
+        heading_path=heading_path,
+        skills=(skill,),
+        tier=tier,
+        split=split,
+        score=score,
+    )
+
+
+@dataclass
+class FakeRetriever:
+    scoped_chunks: list[Chunk]
+    broader_chunks: list[Chunk] = field(default_factory=list)
+    calls: list[str | None] = field(default_factory=list)
+
+    async def search(
+        self,
+        query: str,
+        *,
+        skill_ids: list[str] | None = None,
+        top_k: int = 20,
+        heading_prefix: str | None = None,
+    ) -> list[Chunk]:
+        _ = (query, skill_ids, top_k)
+        self.calls.append(heading_prefix)
+        if heading_prefix is None and self.broader_chunks:
+            return list(self.broader_chunks)
+        return list(self.scoped_chunks)
+
+
+@dataclass
+class FakeEmbedder:
+    vector: list[float] = field(default_factory=lambda: [1.0, 0.0, 0.0, 0.0])
+
+    @property
+    def model_id(self) -> str:
+        return "fake-embed"
+
+    @property
+    def dimension(self) -> int:
+        return len(self.vector)
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        return [list(self.vector) for _ in texts]
+
+
+@dataclass
+class ScriptedLLM:
+    responses: list[dict[str, Any]]
+    cost_per_call: float = 0.02
+    calls: int = 0
+
+    async def generate_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        model_id: str,
+        max_tokens: int = 1024,
+    ) -> tuple[dict[str, Any], TurnCost]:
+        _ = (system_prompt, user_prompt, max_tokens)
+        idx = min(self.calls, len(self.responses) - 1)
+        self.calls += 1
+        return self.responses[idx], TurnCost(
+            prompt_tokens=200,
+            completion_tokens=150,
+            estimated_cost_usd=self.cost_per_call,
+            model_id=model_id,
+        )
+
+
+@dataclass
+class ScriptedVerifier:
+    verdict_by_substring: dict[str, L3Verdict] = field(default_factory=dict)
+    default_verdict: L3Verdict = L3Verdict.SUPPORTED
+    cost_per_call: float = 0.005
+    calls: int = 0
+
+    async def verify_nugget(
+        self,
+        *,
+        nugget_text: str,
+        evidence_texts: list[str],
+    ) -> tuple[L3Verdict, TurnCost]:
+        _ = evidence_texts
+        self.calls += 1
+        verdict = self.default_verdict
+        for needle, mapped in self.verdict_by_substring.items():
+            if needle in nugget_text:
+                verdict = mapped
+                break
+        return verdict, TurnCost(
+            prompt_tokens=100,
+            completion_tokens=20,
+            estimated_cost_usd=self.cost_per_call,
+            model_id="fake-l3",
+        )
+
+
+def _good_draft_payload(chunk_id: str = "c1") -> dict[str, Any]:
+    return {
+        "question_text": "Explain how Python asyncio event loop schedules coroutines.",
+        "difficulty": 3,
+        "nuggets": [
+            {
+                "text": "The asyncio event loop runs single-threaded cooperative multitasking.",
+                "importance": "core",
+                "chunk_ids": [chunk_id],
+                "probe_question": "Why is asyncio cooperative rather than preemptive?",
+                "diagnose_question": "What happens if a coroutine blocks the event loop?",
+            },
+            {
+                "text": "Coroutines yield control back to the event loop at await expressions.",
+                "importance": "core",
+                "chunk_ids": [chunk_id],
+                "probe_question": "What does await do inside a coroutine?",
+                "diagnose_question": "How do you diagnose missing await bugs?",
+            },
+            {
+                "text": "Tasks wrap coroutines to schedule concurrent execution on the event loop.",
+                "importance": "detail",
+                "chunk_ids": [chunk_id],
+                "probe_question": "How does create_task differ from awaiting directly?",
+                "diagnose_question": "What happens to an unawaited task exception?",
+            },
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_happy_path_store_main_and_child_cards() -> None:
+    chunk = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative multitasking. "
+        "Coroutines yield control at await expressions. Tasks wrap coroutines.",
+    )
+    bank = InMemoryCardBank()
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[chunk]),
+        reranker=None,
+        llm=ScriptedLLM([_good_draft_payload("c1")]),
+        verifier=ScriptedVerifier(default_verdict=L3Verdict.SUPPORTED),
+        embedder=FakeEmbedder(),
+        card_bank=bank,
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "python", "heading_path": "Python > Asyncio"})
+
+    assert result["status"] == "stored"
+    assert result["revision_count"] == 0
+    stored = result["stored_cards"]
+    # 1 main + 3 probe + 3 diagnose = 7 cards
+    assert len(stored) == 7
+    main_cards, total = await bank.list_cards(skill_id="python", kind=CardKind.MAIN)
+    assert total == 1
+    assert len(main_cards[0].nuggets) == 3
+    assert main_cards[0].embedding is not None
+
+
+@pytest.mark.asyncio
+async def test_route_expand_and_revise_on_unsupported_nugget() -> None:
+    c1 = _make_chunk("c1", "Python asyncio event loop runs cooperative coroutines and tasks.")
+    c2 = _make_chunk(
+        "c2",
+        "Python asyncio event loop schedules coroutines at await expressions and wraps tasks.",
+        heading_path="Python > Concurrency",
+    )
+    bad_draft = _good_draft_payload("c1")
+    # Nugget 0 has zero term overlap with c1 -> code rule + verifier marks unsupported
+    bad_draft["nuggets"][0]["text"] = "Quantum entanglement teleports qubits instantaneously."
+    fixed_draft = _good_draft_payload("c2")
+
+    retriever = FakeRetriever(scoped_chunks=[c1], broader_chunks=[c2])
+    llm = ScriptedLLM([bad_draft, fixed_draft])
+    verifier = ScriptedVerifier(
+        verdict_by_substring={"Quantum": L3Verdict.UNSUPPORTED},
+        default_verdict=L3Verdict.SUPPORTED,
+    )
+    deps = CardBuildDeps(
+        retriever=retriever,
+        reranker=None,
+        llm=llm,
+        verifier=verifier,
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "python", "heading_path": "Python > Asyncio"})
+
+    assert result["status"] == "stored"
+    assert result["revision_count"] == 1
+    assert llm.calls == 2
+    assert None in retriever.calls  # broader retrieval without heading_prefix
+
+
+def _verdict(name: str) -> Any:
+    """Return L3Verdict.<NAME> if present, else a StrEnum-compatible stand-in."""
+    return getattr(L3Verdict, name.upper(), SimpleNamespace(value=name.lower()))
+
+
+@pytest.mark.asyncio
+async def test_route_revise_from_chunks_on_contradicted_nugget() -> None:
+    c1 = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative coroutines at await and tasks.",
+    )
+    contradicted_draft = _good_draft_payload("c1")
+    contradicted_draft["nuggets"][0]["text"] = (
+        "The asyncio event loop uses preemptive kernel threads."
+    )
+    fixed_draft = _good_draft_payload("c1")
+
+    llm = ScriptedLLM([contradicted_draft, fixed_draft])
+    verifier = ScriptedVerifier(
+        verdict_by_substring={"preemptive kernel": _verdict("contradicted")},
+        default_verdict=L3Verdict.SUPPORTED,
+    )
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[c1]),
+        reranker=None,
+        llm=llm,
+        verifier=verifier,
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "python", "heading_path": "Python > Asyncio"})
+
+    assert result["status"] == "stored"
+    assert result["revision_count"] == 1
+    assert result["route_decision"] == "store"
+    assert llm.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_route_drop_when_insufficient_leaves_fewer_than_three_nuggets() -> None:
+    c1 = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative coroutines at await and tasks.",
+    )
+    verifier = ScriptedVerifier(
+        verdict_by_substring={"Tasks wrap": _verdict("insufficient")},
+        default_verdict=L3Verdict.SUPPORTED,
+    )
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[c1]),
+        reranker=None,
+        llm=ScriptedLLM([_good_draft_payload("c1")]),
+        verifier=verifier,
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "python", "heading_path": "Python > Asyncio"})
+
+    assert result["status"] == "dropped"
+    assert result["revision_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a1_unsupported_with_term_overlap_stays_unsupported_not_contradicted() -> None:
+    """A1 regression: UNSUPPORTED with term overlap must stay 'unsupported', not 'contradicted'."""
+    c1 = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative coroutines at await and tasks.",
+    )
+    draft = _good_draft_payload("c1")
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[c1]),
+        reranker=None,
+        llm=ScriptedLLM([draft]),
+        verifier=ScriptedVerifier(
+            verdict_by_substring={"cooperative multitasking": L3Verdict.UNSUPPORTED},
+            default_verdict=L3Verdict.SUPPORTED,
+        ),
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    verified = await node_verify(
+        {"chunks": [c1], "draft_nuggets": draft["nuggets"], "cost_usd": 0.0},
+        deps,
+    )
+    first = verified["verified_nuggets"][0]
+    assert first["term_overlap_ok"] is True
+    assert first["verdict"] == "unsupported"
+
+
+@pytest.mark.asyncio
+async def test_revision_loop_capped_at_one() -> None:
+    c1 = _make_chunk("c1", "Python asyncio event loop runs cooperative coroutines and tasks.")
+    always_bad = _good_draft_payload("c1")
+    always_bad["nuggets"][0]["text"] = "Unrelated astronomy nebula statement."
+    llm = ScriptedLLM([always_bad, always_bad, always_bad])
+    verifier = ScriptedVerifier(
+        verdict_by_substring={"astronomy": L3Verdict.UNSUPPORTED},
+        default_verdict=L3Verdict.SUPPORTED,
+    )
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[c1]),
+        reranker=None,
+        llm=llm,
+        verifier=verifier,
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "python", "heading_path": "Python > Asyncio"})
+
+    assert result["status"] == "dropped"
+    assert result["revision_count"] == 1
+    assert llm.calls == 2  # initial draft + exactly 1 revision
+
+
+@pytest.mark.asyncio
+async def test_dedup_cross_skill_appends_skill_id() -> None:
+    c1 = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative coroutines at await and tasks.",
+        skill="backend",
+    )
+    bank = InMemoryCardBank()
+    existing = Card(
+        card_id="card_existing",
+        skill_ids=("python",),
+        kind=CardKind.MAIN,
+        question_text="Explain asyncio event loop.",
+        difficulty=3,
+        embedding=(1.0, 0.0, 0.0, 0.0),
+    )
+    await bank.save_card(existing)
+
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[c1]),
+        reranker=None,
+        llm=ScriptedLLM([_good_draft_payload("c1")]),
+        verifier=ScriptedVerifier(),
+        embedder=FakeEmbedder(vector=[1.0, 0.0, 0.0, 0.0]),
+        card_bank=bank,
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "backend", "heading_path": "Python > Asyncio"})
+
+    assert result["status"] == "merged"
+    assert result["merged_card_id"] == "card_existing"
+    updated = await bank.get_card("card_existing")
+    assert updated is not None
+    assert set(updated.skill_ids) == {"python", "backend"}
+
+
+@pytest.mark.asyncio
+async def test_runner_resume_no_duplicates_and_budget_ceiling() -> None:
+    c1 = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative coroutines at await and tasks.",
+    )
+    bank = InMemoryCardBank()
+    job_repo = InMemoryJobRepository()
+
+    # Each item costs 0.02 (L2) + 9 * 0.005 (L3) = 0.065 USD
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[c1]),
+        reranker=None,
+        llm=ScriptedLLM([_good_draft_payload("c1")], cost_per_call=0.02),
+        verifier=ScriptedVerifier(cost_per_call=0.005),
+        embedder=FakeEmbedder(vector=[0.0, 0.0, 0.0, 0.0]),  # zero vector -> no dedup merge
+        card_bank=bank,
+        config=CardBuildConfig(max_budget_usd=0.06),
+    )
+    runner = CardBuildRunner(deps, job_repo)
+    targets = [
+        ("python", "Python > Asyncio"),
+        ("python", "Python > Generators"),
+    ]
+
+    # First run hits budget ceiling after 1st target (0.065 >= 0.06) -> FAILED with reason
+    report1 = await runner.run(targets=targets, job_id="job_resume_1", max_budget_usd=0.06)
+    assert report1.budget_exceeded is True
+    assert report1.cards_created == 1
+    assert report1.processed_targets == 1
+    assert report1.status == BuildJobStatus.FAILED
+    job1 = await job_repo.get_job("job_resume_1")
+    assert job1 is not None
+    assert job1.status == BuildJobStatus.FAILED
+    assert "Budget exceeded" in job1.error_message
+
+    # Resume with higher budget: skips 1st target, processes 2nd target, no duplicates
+    report2 = await runner.run(targets=targets, job_id="job_resume_1", max_budget_usd=1.0)
+    assert report2.budget_exceeded is False
+    assert report2.skipped_resumed == 1
+    assert report2.cards_created == 2
+    _, total_main = await bank.list_cards(skill_id="python", kind=CardKind.MAIN)
+    assert total_main == 2
+
+
+def test_plan_targets_and_term_overlap_and_cli_dry_run(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_ENV", "dev")
+    chunks = {
+        "python": [
+            _make_chunk("c1", "text", heading_path="A", tier=2, split="train"),
+            _make_chunk("c2", "text", heading_path="B", tier=2, split="eval"),  # wrong split
+            _make_chunk("c3", "text", heading_path="C", tier=1, split="train"),  # wrong tier
+            _make_chunk("c4", "text", heading_path="D", tier=2, split="train"),
+        ]
+    }
+    targets = plan_targets(
+        skill_chunks=chunks,
+        existing_counts={"python": 4},
+        cards_per_skill=5,
+        target_tier=2,
+        target_split="train",
+    )
+    assert targets == [("python", "A")]
+    assert has_term_overlap("asyncio event loop", ["Python asyncio schedules tasks"]) is True
+    assert has_term_overlap("quantum qubits", ["Python asyncio schedules tasks"]) is False
+
+    exit_code = cli_main(["build-cards", "--skills", "python,sql", "--dry-run"])
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert '"dry_run": true' in out
+    assert '"python"' in out
+
+
+@pytest.mark.asyncio
+async def test_c1_node_plan_uses_plan_targets_for_tier_b_and_split() -> None:
+    """C1 regression: node_plan uses plan_targets to select Tier B headings respecting split."""
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[]),
+        reranker=None,
+        llm=ScriptedLLM([_good_draft_payload("c1")]),
+        verifier=ScriptedVerifier(),
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    chunks = {
+        "python": [
+            _make_chunk("c1", "eval chunk", heading_path="EvalOnly", tier=2, split="eval"),
+            _make_chunk("c2", "tier1 chunk", heading_path="Tier1Only", tier=1, split="train"),
+            _make_chunk(
+                "c3", "tier2 train 1", heading_path="Python > Asyncio", tier=2, split="train"
+            ),
+            _make_chunk(
+                "c4", "tier2 train 2", heading_path="Python > Typing", tier=2, split="train"
+            ),
+        ]
+    }
+    planned_state = await node_plan(
+        {
+            "skill_id": "python",
+            "skill_chunks": chunks,
+            "existing_counts": {"python": 3},
+            "target_main_cards_per_skill": 5,
+            "tier": 2,
+            "split": "train",
+        },
+        deps,
+    )
+    assert planned_state["planned_targets"] == [
+        ("python", "Python > Asyncio"),
+        ("python", "Python > Typing"),
+    ]
+    assert planned_state["heading_path"] == "Python > Asyncio"
+    assert planned_state["skip_reason"] is None
+
+
+def test_c1_cli_build_cards_blocks_without_confirm_cost_and_runs_with_flag(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """C1 regression: build-cards blocks live mode without --confirm-cost and runs if confirmed."""
+    with patch("ai_service.cli.Settings") as mock_settings_cls:
+        cfg = SimpleNamespace(
+            llm_fake=False,
+            verifier_fake=False,
+            rerank_fake=False,
+            l2_model_id="claude-sonnet",
+            l3_model_id="nova-pro",
+        )
+        mock_settings_cls.return_value = cfg
+        code_blocked = cli_main(["build-cards", "--skills", "python"])
+        assert code_blocked == 1
+        blocked_out = capsys.readouterr().out
+        assert '"blocked_confirm_cost"' in blocked_out
+
+        fake_report = {
+            "job_id": "job_live_1",
+            "status": "completed",
+            "cards_created": 2,
+            "total_cost_usd": 0.12,
+        }
+        with patch(
+            "ai_service.cli._run_build_cards_live",
+            new=AsyncMock(return_value=fake_report),
+        ) as mock_run:
+            code_ok = cli_main(["build-cards", "--skills", "python", "--confirm-cost"])
+            assert code_ok == 0
+            mock_run.assert_awaited_once()
+            ok_out = capsys.readouterr().out
+            assert '"job_live_1"' in ok_out
+
+
+@pytest.mark.asyncio
+async def test_c2_node_revise_replaces_weakest_existing_chunks_with_reranked() -> None:
+    """C2 regression: expand_and_revise replaces weakest existing chunks instead of truncating."""
+    existing = [
+        _make_chunk(f"old_{i}", f"existing asyncio text {i}", score=0.90 - i * 0.1)
+        for i in range(5)
+    ]
+    broader_new = [
+        _make_chunk("new_high", "new broader asyncio evidence high", score=0.88),
+        _make_chunk("new_mid", "new broader asyncio evidence mid", score=0.72),
+    ]
+
+    class _IdentityReranker:
+        async def rerank(
+            self,
+            query: str,
+            chunks: list[Chunk],
+            *,
+            top_n: int = 5,
+        ) -> list[Chunk]:
+            _ = query
+            return sorted(chunks, key=lambda c: c.score, reverse=True)[:top_n]
+
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=existing, broader_chunks=broader_new),
+        reranker=_IdentityReranker(),
+        llm=ScriptedLLM([_good_draft_payload("new_high")]),
+        verifier=ScriptedVerifier(),
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+        config=CardBuildConfig(max_chunks_for_draft=5),
+    )
+    verified = [
+        {
+            "text": "Unsupported claim",
+            "importance": "core",
+            "chunk_ids": ["old_0"],
+            "probe_question": "",
+            "diagnose_question": "",
+            "verdict": "unsupported",
+            "term_overlap_ok": False,
+            "probe_verified": False,
+            "diagnose_verified": False,
+        }
+    ]
+    res = await node_revise(
+        {
+            "skill_id": "python",
+            "heading_path": "Python > Asyncio",
+            "chunks": existing,
+            "verified_nuggets": verified,
+            "revision_count": 0,
+            "cost_usd": 0.0,
+        },
+        deps,
+    )
+    chunk_ids = [c.chunk_id for c in res["chunks"]]
+    assert len(chunk_ids) == 5
+    assert "new_high" in chunk_ids
+    assert "new_mid" in chunk_ids
+    # Weakest existing chunks (old_4: 0.50, old_3: 0.60) were replaced
+    assert "old_4" not in chunk_ids
+    assert "old_3" not in chunk_ids
+
+
+@pytest.mark.asyncio
+async def test_c3_runner_marks_job_failed_on_budget_exceeded_error() -> None:
+    """C3 regression: BudgetExceededError during card build marks job FAILED with reason."""
+    c1 = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative coroutines at await and tasks.",
+    )
+
+    class _BudgetRaisingLLM:
+        async def generate_json(
+            self,
+            *,
+            system_prompt: str,
+            user_prompt: str,
+            model_id: str,
+            max_tokens: int = 1024,
+        ) -> tuple[dict[str, Any], TurnCost]:
+            _ = (system_prompt, user_prompt, model_id, max_tokens)
+            raise BudgetExceededError("Daily LLM budget $1.00 exceeded")
+
+    job_repo = InMemoryJobRepository()
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[c1]),
+        reranker=None,
+        llm=_BudgetRaisingLLM(),
+        verifier=ScriptedVerifier(),
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    runner = CardBuildRunner(deps, job_repo)
+    report = await runner.run(
+        targets=[("python", "Python > Asyncio")],
+        job_id="job_budget_err",
+    )
+    assert report.budget_exceeded is True
+    assert report.status == BuildJobStatus.FAILED
+    job = await job_repo.get_job("job_budget_err")
+    assert job is not None
+    assert job.status == BuildJobStatus.FAILED
+    assert "Daily LLM budget" in job.error_message

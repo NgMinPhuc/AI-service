@@ -1,0 +1,14 @@
+ablation_id: A1
+suite: retrieval
+split: dev
+seed: 42
+params:
+  mode: hybrid
+  embed_model: qwen3_0.6b_d512
+  include_heading_path: true
+  rerank: true
+  rrf_k: 60
+  top_k_rrf: 20
+  rerank_k: 5
+adapters:
+  retriever: paradedb_hybrid

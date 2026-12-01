@@ -1,0 +1,274 @@
+"""Resumable offline runner for the Corrective RAG card-build workflow."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from ai_service.application.card_build.graph import build_card_graph
+from ai_service.application.card_build.nodes import CardBuildDeps
+from ai_service.application.card_build.state import CardBuildState
+from ai_service.domain.errors import BudgetExceededError
+from ai_service.domain.models import (
+    BuildJob,
+    BuildJobItem,
+    BuildJobStatus,
+    BuildJobType,
+    CardKind,
+)
+from ai_service.domain.ports import JobRepository
+
+
+@dataclass(frozen=True)
+class CardBuildReport:
+    """Summary metrics for a card-build job run."""
+
+    job_id: str
+    total_targets: int
+    processed_targets: int
+    skipped_resumed: int
+    cards_created: int
+    cards_verified: int
+    cards_merged: int
+    cards_dropped: int
+    items_skipped_weak: int
+    failed_items: int
+    total_cost_usd: float
+    budget_exceeded: bool
+    status: BuildJobStatus
+
+
+def make_target_key(skill_id: str, heading_path: str) -> str:
+    """Deterministic checkpoint key for build_job_items."""
+    return f"{skill_id}::{heading_path}"
+
+
+class CardBuildRunner:
+    """Runs the LangGraph card-build workflow over (skill_id, heading_path) targets.
+
+    Supports:
+      - Resume via `build_job_items` (skips already-completed targets without duplicates)
+      - Per-job USD budget ceiling (clean stop before exceeding ceiling)
+      - Per-skill main-card cap (`config.cards_per_skill`, default 5)
+    """
+
+    def __init__(self, deps: CardBuildDeps, job_repo: JobRepository) -> None:
+        self._deps = deps
+        self._job_repo = job_repo
+        self._graph = build_card_graph(deps)
+
+    async def run(
+        self,
+        *,
+        targets: list[tuple[str, str]],
+        job_id: str | None = None,
+        max_budget_usd: float | None = None,
+        cards_per_skill: int | None = None,
+    ) -> CardBuildReport:
+        budget_limit = (
+            self._deps.config.max_budget_usd if max_budget_usd is None else max_budget_usd
+        )
+        effective_cards_per_skill = (
+            self._deps.config.cards_per_skill
+            if cards_per_skill is None or cards_per_skill <= 0
+            else cards_per_skill
+        )
+        resolved_job_id = job_id or f"job_{uuid.uuid4().hex[:12]}"
+        existing_job = await self._job_repo.get_job(resolved_job_id)
+
+        now = datetime.now(UTC)
+        if existing_job is None:
+            job = BuildJob(
+                job_id=resolved_job_id,
+                job_type=BuildJobType.CARD_BANK,
+                status=BuildJobStatus.RUNNING,
+                total_items=len(targets),
+                started_at=now,
+            )
+            await self._job_repo.create_job(job)
+            accumulated_cost = 0.0
+            cards_created = 0
+            cards_verified = 0
+            processed = 0
+            failed = 0
+        else:
+            accumulated_cost = existing_job.estimated_cost_usd
+            cards_created = existing_job.cards_created
+            cards_verified = existing_job.cards_verified
+            processed = existing_job.processed_items
+            failed = existing_job.failed_items
+            job = BuildJob(
+                job_id=resolved_job_id,
+                job_type=existing_job.job_type,
+                status=BuildJobStatus.RUNNING,
+                total_items=max(existing_job.total_items, len(targets)),
+                processed_items=processed,
+                failed_items=failed,
+                cards_created=cards_created,
+                cards_verified=cards_verified,
+                estimated_cost_usd=accumulated_cost,
+                started_at=existing_job.started_at or now,
+            )
+            await self._job_repo.update_job(job)
+
+        completed_keys = {
+            item.target_key
+            for item in await self._job_repo.list_items(resolved_job_id)
+            if item.status == BuildJobStatus.COMPLETED
+        }
+
+        # Track main-card counts per skill from CardBank
+        skill_counts: dict[str, int] = {}
+        for skill_id, _ in targets:
+            if skill_id not in skill_counts:
+                _, count = await self._deps.card_bank.list_cards(
+                    skill_id=skill_id,
+                    kind=CardKind.MAIN,
+                    include_rejected=False,
+                    limit=1,
+                    offset=0,
+                )
+                skill_counts[skill_id] = count
+
+        skipped_resumed = 0
+        cards_merged = 0
+        cards_dropped = 0
+        items_skipped_weak = 0
+        budget_exceeded = False
+        budget_error_reason = ""
+
+        for skill_id, heading_path in targets:
+            target_key = make_target_key(skill_id, heading_path)
+            if target_key in completed_keys:
+                skipped_resumed += 1
+                continue
+
+            if skill_counts.get(skill_id, 0) >= effective_cards_per_skill:
+                await self._job_repo.upsert_item(
+                    BuildJobItem(
+                        item_id=f"item_{uuid.uuid4().hex[:12]}",
+                        job_id=resolved_job_id,
+                        target_key=target_key,
+                        status=BuildJobStatus.COMPLETED,
+                        metadata={"outcome": "skill_cap_reached"},
+                    )
+                )
+                completed_keys.add(target_key)
+                continue
+
+            if accumulated_cost >= budget_limit:
+                budget_exceeded = True
+                budget_error_reason = (
+                    f"Budget exceeded: ${accumulated_cost:.4f} >= ${budget_limit:.4f}"
+                )
+                break
+
+            initial_state: CardBuildState = {
+                "skill_id": skill_id,
+                "heading_path": heading_path,
+                "tier": self._deps.config.target_tier,
+                "split": self._deps.config.target_split,
+                "target_main_cards_per_skill": effective_cards_per_skill,
+            }
+
+            try:
+                result: CardBuildState = await self._graph.ainvoke(initial_state)
+            except BudgetExceededError as exc:
+                failed += 1
+                budget_exceeded = True
+                budget_error_reason = f"Budget exceeded: {exc}" if str(exc) else "Budget exceeded"
+                await self._job_repo.upsert_item(
+                    BuildJobItem(
+                        item_id=f"item_{uuid.uuid4().hex[:12]}",
+                        job_id=resolved_job_id,
+                        target_key=target_key,
+                        status=BuildJobStatus.FAILED,
+                        error_message=budget_error_reason,
+                    )
+                )
+                break
+            except Exception as exc:
+                failed += 1
+                await self._job_repo.upsert_item(
+                    BuildJobItem(
+                        item_id=f"item_{uuid.uuid4().hex[:12]}",
+                        job_id=resolved_job_id,
+                        target_key=target_key,
+                        status=BuildJobStatus.FAILED,
+                        error_message=str(exc),
+                    )
+                )
+                continue
+
+            item_cost = float(result.get("cost_usd", 0.0))
+            accumulated_cost += item_cost
+            processed += 1
+            outcome = str(result.get("status", "dropped"))
+
+            if outcome == "stored":
+                cards_created += 1
+                cards_verified += 1
+                skill_counts[skill_id] = skill_counts.get(skill_id, 0) + 1
+            elif outcome == "merged":
+                cards_merged += 1
+            elif outcome == "skipped":
+                items_skipped_weak += 1
+            else:
+                cards_dropped += 1
+
+            await self._job_repo.upsert_item(
+                BuildJobItem(
+                    item_id=f"item_{uuid.uuid4().hex[:12]}",
+                    job_id=resolved_job_id,
+                    target_key=target_key,
+                    status=BuildJobStatus.COMPLETED,
+                    metadata={
+                        "outcome": outcome,
+                        "cost_usd": f"{item_cost:.6f}",
+                        "skip_reason": str(result.get("skip_reason") or ""),
+                    },
+                )
+            )
+            completed_keys.add(target_key)
+
+            if accumulated_cost >= budget_limit:
+                budget_exceeded = True
+                budget_error_reason = (
+                    f"Budget exceeded: ${accumulated_cost:.4f} >= ${budget_limit:.4f}"
+                )
+                break
+
+        final_status = BuildJobStatus.FAILED if budget_exceeded else BuildJobStatus.COMPLETED
+        error_msg = budget_error_reason if budget_exceeded else ""
+        final_job = BuildJob(
+            job_id=resolved_job_id,
+            job_type=BuildJobType.CARD_BANK,
+            status=final_status,
+            total_items=len(targets),
+            processed_items=processed,
+            failed_items=failed,
+            cards_created=cards_created,
+            cards_verified=cards_verified,
+            estimated_cost_usd=accumulated_cost,
+            error_message=error_msg,
+            started_at=job.started_at,
+            finished_at=datetime.now(UTC),
+        )
+        await self._job_repo.update_job(final_job)
+
+        return CardBuildReport(
+            job_id=resolved_job_id,
+            total_targets=len(targets),
+            processed_targets=processed,
+            skipped_resumed=skipped_resumed,
+            cards_created=cards_created,
+            cards_verified=cards_verified,
+            cards_merged=cards_merged,
+            cards_dropped=cards_dropped,
+            items_skipped_weak=items_skipped_weak,
+            failed_items=failed,
+            total_cost_usd=accumulated_cost,
+            budget_exceeded=budget_exceeded,
+            status=final_status,
+        )

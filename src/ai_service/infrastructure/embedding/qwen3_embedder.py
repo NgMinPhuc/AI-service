@@ -1,0 +1,131 @@
+"""Self-hosted Qwen3-Embedding-0.6B CPU embedder with Matryoshka truncation + L2 normalization."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+QWEN3_QUERY_INSTRUCTION = (
+    "Instruct: Given a web search query, retrieve relevant passages that answer the query\n"
+    "Query: "
+)
+
+
+def truncate_and_normalize(vectors: np.ndarray, dim: int = 512) -> np.ndarray:
+    """Apply Matryoshka truncation to `dim` dimensions followed by L2 normalization."""
+    arr = np.asarray(vectors, dtype=np.float32)
+    if arr.ndim == 1:
+        arr = arr[np.newaxis, :]
+    if arr.shape[1] < dim:
+        raise ValueError(f"Embedding dim {arr.shape[1]} is smaller than requested dim {dim}")
+    truncated = arr[:, :dim]
+    norms = np.linalg.norm(truncated, axis=1, keepdims=True)
+    norms = np.where(norms == 0.0, 1.0, norms)
+    return truncated / norms
+
+
+class Qwen3CpuEmbedder:
+    """Loads Qwen3-Embedding-0.6B once on CPU, truncates to 512d, and L2-normalizes.
+
+    Documents are embedded WITHOUT instruction (matching Kaggle notebook);
+    queries are prefixed with `QWEN3_QUERY_INSTRUCTION`.
+    """
+
+    def __init__(
+        self,
+        model_path: str | Path,
+        *,
+        dim: int = 512,
+        batch_size: int = 32,
+        max_seq_length: int = 1024,
+        model_id: str | None = None,
+    ) -> None:
+        self._model_path = str(model_path)
+        self._dim = dim
+        self._batch_size = batch_size
+        self._max_seq_length = max_seq_length
+        self._model_id = model_id or f"qwen3-0.6b-d{dim}"
+        self._model: Any = None
+
+    @property
+    def model_id(self) -> str:
+        return self._model_id
+
+    @property
+    def dimension(self) -> int:
+        return self._dim
+
+    def load(self) -> None:
+        """Load the SentenceTransformer model once into CPU memory."""
+        if self._model is not None:
+            return
+        from sentence_transformers import SentenceTransformer
+
+        model = SentenceTransformer(self._model_path, device="cpu")
+        model.max_seq_length = self._max_seq_length
+        self._model = model
+
+    def _encode_sync(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        self.load()
+        raw = self._model.encode(
+            texts,
+            batch_size=self._batch_size,
+            convert_to_numpy=True,
+            normalize_embeddings=False,
+            show_progress_bar=False,
+        )
+        normed = truncate_and_normalize(raw, dim=self._dim)
+        return [row.tolist() for row in normed]
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        """Embed document/passage texts (no instruction prefix)."""
+        return await asyncio.to_thread(self._encode_sync, list(texts))
+
+    async def embed_query(self, query: str) -> list[float]:
+        """Embed a search query with the Qwen3 instruction prefix."""
+        prefixed = f"{QWEN3_QUERY_INSTRUCTION}{query}"
+        vectors = await asyncio.to_thread(self._encode_sync, [prefixed])
+        return vectors[0]
+
+
+class FakeEmbedder:
+    """Deterministic hash-based L2-normalized embedder for dev/CI (EMBED_FAKE=1)."""
+
+    def __init__(self, *, dim: int = 512, model_id: str = "fake-qwen3-d512") -> None:
+        self._dim = dim
+        self._model_id = model_id
+
+    @property
+    def model_id(self) -> str:
+        return self._model_id
+
+    @property
+    def dimension(self) -> int:
+        return self._dim
+
+    def _embed_one(self, text: str) -> list[float]:
+        values: list[float] = []
+        counter = 0
+        while len(values) < self._dim:
+            digest = hashlib.sha256(f"{text}:{counter}".encode()).digest()
+            for idx in range(0, len(digest), 2):
+                if len(values) >= self._dim:
+                    break
+                raw_int = int.from_bytes(digest[idx : idx + 2], "big")
+                values.append((raw_int / 32767.5) - 1.0)
+            counter += 1
+        norm = math.sqrt(sum(v * v for v in values)) or 1.0
+        return [v / norm for v in values]
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        return [self._embed_one(t) for t in texts]
+
+    async def embed_query(self, query: str) -> list[float]:
+        return self._embed_one(f"{QWEN3_QUERY_INSTRUCTION}{query}")

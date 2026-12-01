@@ -1,0 +1,83 @@
+#!/bin/bash
+# Git commit-msg hook: enforces the /fullstack-kit:git-commit skill for every commit (human or tool).
+# Install once per clone:  git config core.hooksPath .githooks
+# Bypass only in emergencies: git commit --no-verify (and fix the message before pushing).
+set -u
+msg_file=$1
+TYPES='feat|fix|refactor|perf|test|docs|build|ci|chore|revert'
+
+# Message without comment lines and with trailing whitespace stripped
+msg=$(grep -v '^#' "$msg_file" | sed -e 's/[[:space:]]*$//')
+subject=$(printf '%s\n' "$msg" | sed -n '1p')
+second=$(printf '%s\n' "$msg" | sed -n '2p')
+
+# Messages git generates itself are left alone
+case "$subject" in
+  "Merge "*|"Revert \""*|"fixup! "*|"squash! "*|"amend! "*) exit 0 ;;
+esac
+
+# GitHub's own squash-merge commits ("<subject> (#N)"): each commit of that PR was already checked,
+# but GitHub rewrites the author and trailers. CI passes the commit's committer and GitHub's signature
+# verdict, so a forged "GitHub" committer (unsigned) is still checked. Locally these are never set.
+if [ "${COMMIT_MSG_COMMITTER:-}" = "GitHub <noreply@github.com>" ] && [ "${COMMIT_MSG_VERIFIED:-}" = true ] \
+   && printf '%s' "$subject" | grep -Eq ' \(#[0-9]+\)$'; then
+  exit 0
+fi
+
+errors=()
+err() { errors+=("$1"); }
+
+# --- Subject ---
+[ -z "$subject" ] && err "Subject is empty."
+if ! printf '%s' "$subject" | grep -Eq "^($TYPES)(\([a-z0-9._/-]+\))?!?: [^[:space:]].*"; then
+  err "Subject must be '<type>(<scope>): <subject>'. type ∈ {${TYPES//|/, }}, scope lowercase, optional."
+fi
+[ "${#subject}" -gt 72 ] && err "Subject is ${#subject} chars; max 72."
+case "$subject" in *.) err "Subject must not end with a period." ;; esac
+[ -n "$second" ] && err "Line 2 must be blank (separate subject and body)."
+
+# --- Trailers (parsed by git itself) ---
+trailers=$(printf '%s\n' "$msg" | git interpret-trailers --parse 2>/dev/null)
+trailer() { printf '%s\n' "$trailers" | grep -i "^$1:" | sed -E 's/^[^:]+:[[:space:]]*//'; }  # BSD sed has no /I flag
+
+# Breaking change needs an explanation
+if printf '%s' "$subject" | grep -Eq "^($TYPES)(\([^)]*\))?!:"; then
+  printf '%s\n' "$msg" | grep -Eq '^BREAKING[ -]CHANGE: .+' || \
+    err "Subject has '!' but no 'BREAKING CHANGE: <what changed + migration>' footer."
+fi
+
+# Signed-off-by must exist and match the person committing
+# CI checks existing commits, so it passes that commit's committer via COMMIT_MSG_IDENT="Name <email>".
+committer=${COMMIT_MSG_IDENT:-$(git var GIT_COMMITTER_IDENT 2>/dev/null | sed -E 's/ [0-9]+ [+-][0-9]{4}$//')}
+sobs=$(trailer 'Signed-off-by')
+if [ -z "$sobs" ]; then
+  err "Missing 'Signed-off-by: <Full Name> <email>'. Use 'git commit -s' to add it automatically."
+elif [ -n "$committer" ] && ! printf '%s\n' "$sobs" | grep -qxF "$committer"; then
+  err "Signed-off-by does not match the committer '$committer'. The human responsible must sign off."
+fi
+
+# Ticket / issue reference
+refs=$(printf '%s\n' "$trailers" | grep -Ei '^(Refs|Closes|Fixes|Resolves):' )
+[ -z "$refs" ] && err "Missing ticket trailer: 'Refs: <TICKET-KEY>' (or Closes:/Fixes: #<n>). Use 'Refs: none' for chores without a ticket."
+
+# --- Result ---
+if [ ${#errors[@]} -gt 0 ]; then
+  {
+    echo "✗ Commit message rejected (the /fullstack-kit:git-commit skill):"
+    for e in "${errors[@]}"; do echo "  - $e"; done
+    echo
+    echo "Example:"
+    echo "  fix(checkout): reject discount codes after expiry"
+    echo
+    echo "  <why the change is needed>"
+    echo
+    echo "  Refs: SHOP-142"
+    echo "  Signed-off-by: ${committer:-Jane Doe <jane@example.com>}"
+  } >&2
+  exit 1
+fi
+
+# Soft warnings (do not block)
+printf '%s\n' "$msg" | sed -n '3,$p' | grep -v '^[A-Za-z-]*: ' | awk 'length > 72 && $0 !~ /https?:\/\//' | head -1 | \
+  grep -q . && echo "⚠ commit-msg: some body lines exceed 72 chars; consider wrapping." >&2
+exit 0

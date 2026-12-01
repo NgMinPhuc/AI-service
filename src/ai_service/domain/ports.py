@@ -1,0 +1,147 @@
+"""Domain ports (Protocol interfaces, pure stdlib)."""
+
+from __future__ import annotations
+
+from typing import Any, Protocol
+
+from ai_service.domain.models import (
+    BuildJob,
+    BuildJobItem,
+    Card,
+    CardKind,
+    Chunk,
+    Document,
+    GuardVerdict,
+    L3Verdict,
+    ParentChunk,
+    TurnCost,
+    TurnTrace,
+)
+
+
+class Embedder(Protocol):
+    """Computes dense L2-normalized embeddings for texts."""
+
+    @property
+    def model_id(self) -> str: ...
+
+    @property
+    def dimension(self) -> int: ...
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]: ...
+
+
+class Retriever(Protocol):
+    """Hybrid BM25 + dense vector retriever over KB chunks."""
+
+    async def search(
+        self,
+        query: str,
+        *,
+        skill_ids: list[str] | None = None,
+        top_k: int = 8,
+        query_vector: list[float] | None = None,
+    ) -> list[Chunk]: ...
+
+
+class Reranker(Protocol):
+    """Cross-encoder / Bedrock reranker for candidate chunks."""
+
+    async def rerank(
+        self,
+        query: str,
+        chunks: list[Chunk],
+        *,
+        top_n: int = 5,
+    ) -> list[Chunk]: ...
+
+
+class LLMClient(Protocol):
+    """Structured LLM client (L1 grading / L2 card generation)."""
+
+    async def generate_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        model_id: str,
+        max_tokens: int = 1024,
+    ) -> tuple[dict[str, Any], TurnCost]: ...
+
+
+class VerifierClient(Protocol):
+    """L3 verifier checking whether a nugget is supported by source chunks."""
+
+    async def verify_nugget(
+        self,
+        *,
+        nugget_text: str,
+        evidence_texts: list[str],
+    ) -> tuple[L3Verdict, TurnCost]: ...
+
+
+class GuardClient(Protocol):
+    """G1 input guard (code + Jev)."""
+
+    async def check_input(self, text: str) -> tuple[GuardVerdict, str]: ...
+
+
+class CardBank(Protocol):
+    """Repository for interview cards and their rubric nuggets."""
+
+    async def save_card(self, card: Card) -> None: ...
+
+    async def get_card(self, card_id: str) -> Card | None: ...
+
+    async def list_cards(
+        self,
+        *,
+        skill_id: str | None = None,
+        kind: CardKind | None = None,
+        include_rejected: bool = False,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Card], int]: ...
+
+    async def reject_card(self, card_id: str, reason: str) -> Card: ...
+
+
+class KbRepository(Protocol):
+    """Repository for KB documents, parent chunks, and indexed chunks."""
+
+    async def upsert_document(self, document: Document) -> None: ...
+
+    async def save_parent_chunks(self, parents: list[ParentChunk]) -> None: ...
+
+    async def save_chunks(self, chunks: list[Chunk]) -> None: ...
+
+    async def get_skill_chunks(
+        self,
+        skill_ids: list[str],
+        *,
+        limit_per_skill: int = 5,
+    ) -> dict[str, list[Chunk]]: ...
+
+
+class JobRepository(Protocol):
+    """Repository for resumable offline build jobs and per-item checkpoints."""
+
+    async def create_job(self, job: BuildJob) -> None: ...
+
+    async def update_job(self, job: BuildJob) -> None: ...
+
+    async def get_job(self, job_id: str) -> BuildJob | None: ...
+
+    async def upsert_item(self, item: BuildJobItem) -> None: ...
+
+    async def list_items(self, job_id: str) -> list[BuildJobItem]: ...
+
+
+class TraceRepository(Protocol):
+    """Repository for non-PII turn traces and daily LLM cost accounting."""
+
+    async def record_turn_trace(self, trace: TurnTrace) -> None: ...
+
+    async def record_llm_usage(self, *, model_id: str, cost: TurnCost) -> None: ...
+
+    async def get_today_cost_usd(self) -> float: ...

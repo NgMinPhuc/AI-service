@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package ai;
+
+import "common/common.proto";
+
+option go_package = "github.com/NgMinPhuc/Interview-proto/gen/go/ai;aipb";
+option java_multiple_files = true;
+option java_package = "com.ngminphuc.interview.proto.ai";
+
+// KnowledgeService is the internal-only KB and embedding API called by CV-service.
+service KnowledgeService {
+  // GetSkillChunks returns knowledge-base chunks tagged with the requested skill IDs.
+  rpc GetSkillChunks(GetSkillChunksRequest) returns (GetSkillChunksResponse);
+
+  // EmbedTexts computes dense embeddings using AI-service's self-hosted embedding model.
+  rpc EmbedTexts(EmbedTextsRequest) returns (EmbedTextsResponse);
+}
+
+message GetSkillChunksRequest {
+  repeated string skill_ids = 1;
+  uint32 limit_per_skill = 2;
+}
+
+message SkillChunks {
+  string skill_id = 1;
+  repeated common.ChunkRef chunks = 2;
+}
+
+message GetSkillChunksResponse {
+  repeated SkillChunks results = 1;
+}
+
+message EmbedTextsRequest {
+  repeated string texts = 1;
+}
+
+message EmbeddingVector {
+  repeated float values = 1;
+}
+
+message EmbedTextsResponse {
+  repeated EmbeddingVector embeddings = 1;
+  string model_id = 2;
+  uint32 dimension = 3;
+}

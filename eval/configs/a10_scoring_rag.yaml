@@ -1,0 +1,10 @@
+ablation_id: A10
+suite: scoring
+split: dev
+seed: 42
+budget_cap_usd: 1.0
+params:
+  context_mode: attached_plus_top3
+  top_k: 3
+adapters:
+  scorer_model: claude-haiku
