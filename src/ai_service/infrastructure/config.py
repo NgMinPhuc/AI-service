@@ -37,14 +37,17 @@ class Settings(BaseSettings):
 
     # AWS Bedrock models (L1 grading, L2 card generation, L3 verification, reranker)
     aws_region: str = Field(default="ap-southeast-1", alias="AWS_REGION")
-    l1_model_id: str = Field(default="anthropic.claude-haiku-5-5", alias="L1_MODEL_ID")
-    l2_model_id: str = Field(default="anthropic.claude-sonnet-4-6", alias="L2_MODEL_ID")
-    l3_model_id: str = Field(default="amazon.nova-pro-v1:0", alias="L3_MODEL_ID")
+    bedrock_rerank_region: str = Field(default="ap-northeast-1", alias="BEDROCK_RERANK_REGION")
+    l1_model_id: str = Field(
+        default="global.anthropic.claude-haiku-4-5-20251001-v1:0", alias="L1_MODEL_ID"
+    )
+    l2_model_id: str = Field(default="global.anthropic.claude-sonnet-4-6", alias="L2_MODEL_ID")
+    l3_model_id: str = Field(default="apac.amazon.nova-pro-v1:0", alias="L3_MODEL_ID")
     rerank_model_id: str = Field(default="cohere.rerank-v3-5:0", alias="RERANK_MODEL_ID")
 
-    # Self-hosted embedding model (mounted volume in Docker)
-    embed_model_path: Path = Field(
-        default=Path("/models/Qwen3-Embedding-0.6B"),
+    # Self-hosted embedding model (local path or HuggingFace repo ID cached in volume)
+    embed_model_path: str = Field(
+        default="Qwen/Qwen3-Embedding-0.6B",
         alias="EMBED_MODEL_PATH",
     )
     embed_dim: int = Field(default=512, alias="EMBED_DIM", ge=1)

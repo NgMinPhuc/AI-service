@@ -155,7 +155,7 @@ async def serve(settings: Settings | None = None) -> None:
             reranker = FakeReranker()
         else:
             reranker = CohereReranker(
-                region_name=cfg.aws_region,
+                region_name=cfg.bedrock_rerank_region,
                 model_id=cfg.rerank_model_id,
                 cost_tracker=cost_tracker,
             )
