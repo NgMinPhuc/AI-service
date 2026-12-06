@@ -23,8 +23,8 @@ from ai_service.application.session.lead_in import (
     format_question_with_lead_in,
     select_lead_in,
 )
-from ai_service.application.session.report import build_report
-from ai_service.domain.models import Chunk
+from ai_service.application.session.report import build_report_record
+from ai_service.domain.models import Chunk, ReportRecord
 from ai_service.domain.policy import (
     CandidateProfile,
     CardPicker,
@@ -85,11 +85,12 @@ class InitSessionResult:
 
 @dataclass(frozen=True)
 class BuildReportResult:
-    """Outcome of BuildReport with hydrated study material chunks."""
+    """Outcome of BuildReport with hydrated study material chunks and 3-view ReportRecord."""
 
     report: SessionReportData
     chunk_lookup: dict[str, Chunk]
     skill_names: dict[str, str]
+    record: ReportRecord | None = None
 
 
 class SessionApplicationService:
@@ -251,12 +252,19 @@ class SessionApplicationService:
         return result
 
     async def build_report(self, state: SessionState) -> BuildReportResult:
-        """Build final session report and hydrate ChunkRef metadata for study materials."""
-        report = build_report(
+        """Build final session report, 3-view ReportRecord (1 LLM call), and hydrate ChunkRefs."""
+        report, record, cost = await build_report_record(
             state,
+            llm_client=self._llm_client,
+            model_id=self._l1_model_id,
             config=self._policy_config,
             skill_names=self._skill_names,
         )
+        if self._trace_repo is not None and (cost.prompt_tokens > 0 or cost.completion_tokens > 0):
+            await self._trace_repo.record_llm_usage(
+                model_id=cost.model_id or self._l1_model_id,
+                cost=cost,
+            )
 
         chunk_lookup: dict[str, Chunk] = {}
         if self._chunk_resolver is not None:
@@ -274,4 +282,5 @@ class SessionApplicationService:
             report=report,
             chunk_lookup=chunk_lookup,
             skill_names=dict(self._skill_names),
+            record=record,
         )

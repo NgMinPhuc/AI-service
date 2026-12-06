@@ -75,10 +75,30 @@ message BuildReportRequest {
   SessionState state = 1;
 }
 
+// ReportRecord is the single structured report produced by BuildReport so Interview-service
+// can filter it into User, Admin, and Recruiter views without extra LLM calls (ADR-0007).
+message ReportRecord {
+  string session_id = 1;
+  double overall_score = 2;
+  double jd_fit_score = 3;
+  repeated common.SkillReport skill_reports = 4;
+  repeated common.SkillRef out_of_kb_skills = 5;
+  repeated string strengths = 6;
+  repeated string cv_contradictions = 7;
+  int32 total_turns = 8;
+  string user_advice = 9;
+  string recruiter_summary = 10;
+  string admin_notes = 11;
+  string disclaimer = 12;
+  // Empty in workflow mode; populated with agent step trace when running in agent mode.
+  repeated string trace = 13;
+}
+
 message BuildReportResponse {
   string session_id = 1;
   double overall_score = 2;
   repeated common.SkillReport skill_reports = 3;
   repeated common.SkillRef out_of_kb_skills = 4;
   int32 total_turns = 5;
+  ReportRecord record = 6;
 }

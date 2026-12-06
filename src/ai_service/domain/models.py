@@ -199,3 +199,27 @@ class BuildJobItem:
     status: BuildJobStatus
     error_message: str = ""
     metadata: dict[str, str] = field(default_factory=dict)
+
+
+DEFAULT_REPORT_DISCLAIMER = (
+    "AI-generated interview scores and summaries are for practice only "
+    "and must not be used as a hiring decision."
+)
+
+
+@dataclass(frozen=True)
+class ReportRecord:
+    """Structured report record filtered into User, Admin, and Recruiter views (ADR-0007)."""
+
+    session_id: str
+    overall_score: float
+    jd_fit_score: float
+    total_turns: int
+    out_of_kb_skill_ids: tuple[str, ...] = ()
+    strengths: tuple[str, ...] = ()
+    cv_contradictions: tuple[str, ...] = ()
+    user_advice: str = ""
+    recruiter_summary: str = ""
+    admin_notes: str = ""
+    disclaimer: str = DEFAULT_REPORT_DISCLAIMER
+    trace: tuple[str, ...] = ()

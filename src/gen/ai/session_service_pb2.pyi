@@ -90,16 +90,48 @@ class BuildReportRequest(_message.Message):
     state: _session_state_pb2.SessionState
     def __init__(self, state: _Optional[_Union[_session_state_pb2.SessionState, _Mapping]] = ...) -> None: ...
 
+class ReportRecord(_message.Message):
+    __slots__ = ("session_id", "overall_score", "jd_fit_score", "skill_reports", "out_of_kb_skills", "strengths", "cv_contradictions", "total_turns", "user_advice", "recruiter_summary", "admin_notes", "disclaimer", "trace")
+    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    OVERALL_SCORE_FIELD_NUMBER: _ClassVar[int]
+    JD_FIT_SCORE_FIELD_NUMBER: _ClassVar[int]
+    SKILL_REPORTS_FIELD_NUMBER: _ClassVar[int]
+    OUT_OF_KB_SKILLS_FIELD_NUMBER: _ClassVar[int]
+    STRENGTHS_FIELD_NUMBER: _ClassVar[int]
+    CV_CONTRADICTIONS_FIELD_NUMBER: _ClassVar[int]
+    TOTAL_TURNS_FIELD_NUMBER: _ClassVar[int]
+    USER_ADVICE_FIELD_NUMBER: _ClassVar[int]
+    RECRUITER_SUMMARY_FIELD_NUMBER: _ClassVar[int]
+    ADMIN_NOTES_FIELD_NUMBER: _ClassVar[int]
+    DISCLAIMER_FIELD_NUMBER: _ClassVar[int]
+    TRACE_FIELD_NUMBER: _ClassVar[int]
+    session_id: str
+    overall_score: float
+    jd_fit_score: float
+    skill_reports: _containers.RepeatedCompositeFieldContainer[_common_pb2.SkillReport]
+    out_of_kb_skills: _containers.RepeatedCompositeFieldContainer[_common_pb2.SkillRef]
+    strengths: _containers.RepeatedScalarFieldContainer[str]
+    cv_contradictions: _containers.RepeatedScalarFieldContainer[str]
+    total_turns: int
+    user_advice: str
+    recruiter_summary: str
+    admin_notes: str
+    disclaimer: str
+    trace: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, session_id: _Optional[str] = ..., overall_score: _Optional[float] = ..., jd_fit_score: _Optional[float] = ..., skill_reports: _Optional[_Iterable[_Union[_common_pb2.SkillReport, _Mapping]]] = ..., out_of_kb_skills: _Optional[_Iterable[_Union[_common_pb2.SkillRef, _Mapping]]] = ..., strengths: _Optional[_Iterable[str]] = ..., cv_contradictions: _Optional[_Iterable[str]] = ..., total_turns: _Optional[int] = ..., user_advice: _Optional[str] = ..., recruiter_summary: _Optional[str] = ..., admin_notes: _Optional[str] = ..., disclaimer: _Optional[str] = ..., trace: _Optional[_Iterable[str]] = ...) -> None: ...
+
 class BuildReportResponse(_message.Message):
-    __slots__ = ("session_id", "overall_score", "skill_reports", "out_of_kb_skills", "total_turns")
+    __slots__ = ("session_id", "overall_score", "skill_reports", "out_of_kb_skills", "total_turns", "record")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     OVERALL_SCORE_FIELD_NUMBER: _ClassVar[int]
     SKILL_REPORTS_FIELD_NUMBER: _ClassVar[int]
     OUT_OF_KB_SKILLS_FIELD_NUMBER: _ClassVar[int]
     TOTAL_TURNS_FIELD_NUMBER: _ClassVar[int]
+    RECORD_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     overall_score: float
     skill_reports: _containers.RepeatedCompositeFieldContainer[_common_pb2.SkillReport]
     out_of_kb_skills: _containers.RepeatedCompositeFieldContainer[_common_pb2.SkillRef]
     total_turns: int
-    def __init__(self, session_id: _Optional[str] = ..., overall_score: _Optional[float] = ..., skill_reports: _Optional[_Iterable[_Union[_common_pb2.SkillReport, _Mapping]]] = ..., out_of_kb_skills: _Optional[_Iterable[_Union[_common_pb2.SkillRef, _Mapping]]] = ..., total_turns: _Optional[int] = ...) -> None: ...
+    record: ReportRecord
+    def __init__(self, session_id: _Optional[str] = ..., overall_score: _Optional[float] = ..., skill_reports: _Optional[_Iterable[_Union[_common_pb2.SkillReport, _Mapping]]] = ..., out_of_kb_skills: _Optional[_Iterable[_Union[_common_pb2.SkillRef, _Mapping]]] = ..., total_turns: _Optional[int] = ..., record: _Optional[_Union[ReportRecord, _Mapping]] = ...) -> None: ...
