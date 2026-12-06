@@ -159,6 +159,17 @@ class TurnCost:
 
 
 @dataclass(frozen=True)
+class ToolUseLoopResult:
+    """Outcome of a bounded multi-step tool-use LLM loop (A17 online agent variant)."""
+
+    payload: dict[str, object]
+    cost: TurnCost
+    llm_calls: int = 1
+    tool_calls: int = 0
+    tool_names: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class TurnTrace:
     """Non-PII telemetry record for a single interview turn (no user text stored)."""
 

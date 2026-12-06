@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -62,6 +63,17 @@ class Settings(BaseSettings):
     policy_tau_off: float = Field(default=0.35, alias="POLICY_TAU_OFF", ge=0.0, le=1.0)
     policy_theta: float = Field(default=0.50, alias="POLICY_THETA", ge=0.0, le=1.0)
     retrieval_top_k: int = Field(default=8, alias="RETRIEVAL_TOP_K", ge=1)
+    # Online retrieval mode: "workflow" (default) or "agent" (A17 bounded tool-use variant)
+    retrieval_mode: Literal["workflow", "agent"] = Field(
+        default="workflow",
+        alias="RETRIEVAL_MODE",
+    )
+    agent_max_tool_calls: int = Field(default=3, alias="AGENT_MAX_TOOL_CALLS", ge=0, le=3)
+    agent_timeout_seconds: float = Field(
+        default=30.0,
+        alias="AGENT_TIMEOUT_SECONDS",
+        gt=0.0,
+    )
 
     # Daily LLM cost ceiling (USD, enforced per UTC day)
     llm_daily_budget_usd: float = Field(default=10.0, alias="LLM_DAILY_BUDGET_USD", ge=0.0)

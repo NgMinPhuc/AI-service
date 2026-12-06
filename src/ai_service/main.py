@@ -227,6 +227,9 @@ async def serve(settings: Settings | None = None) -> None:
             policy_config=PolicyConfig(),
             tau_off=cfg.policy_tau_off,
             retrieve_top_k=cfg.retrieval_top_k,
+            retrieval_mode=cfg.retrieval_mode,
+            agent_max_tool_calls=cfg.agent_max_tool_calls,
+            agent_timeout_seconds=cfg.agent_timeout_seconds,
         )
         admin_service = AdminService(
             kb_repo=kb_repo,
