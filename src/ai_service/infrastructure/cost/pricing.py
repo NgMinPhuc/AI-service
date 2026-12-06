@@ -18,6 +18,10 @@ class ModelPrice:
 # Note: AWS MCP was not connected during Plan 003; verify live ap-southeast-1 pricing
 # against AWS Bedrock console before production deployment.
 DEFAULT_MODEL_PRICING: dict[str, ModelPrice] = {
+    "anthropic.claude-haiku-4-5-20251001-v1:0": ModelPrice(
+        input_per_1k_usd=0.0010,
+        output_per_1k_usd=0.0050,
+    ),
     "anthropic.claude-haiku-5-5": ModelPrice(
         input_per_1k_usd=0.0008,
         output_per_1k_usd=0.0040,
@@ -32,6 +36,9 @@ DEFAULT_MODEL_PRICING: dict[str, ModelPrice] = {
     ),
     "cohere.rerank-v3-5:0": ModelPrice(
         per_1k_searches_usd=2.0,
+    ),
+    "bedrock.guardrail": ModelPrice(
+        per_1k_searches_usd=0.75,
     ),
     "jev.noul": ModelPrice(
         per_1k_searches_usd=0.5,

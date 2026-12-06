@@ -65,13 +65,14 @@ class BedrockVerifierClient:
         self,
         *,
         region_name: str = "ap-southeast-1",
-        model_id: str = "amazon.nova-pro-v1:0",
+        model_id: str = "apac.amazon.nova-pro-v1:0",
         pricing: dict[str, ModelPrice] | None = None,
         cost_tracker: CostTracker | None = None,
         boto_client: Any | None = None,
         max_attempts: int = 3,
     ) -> None:
         assert_non_claude_model(model_id)
+        self._region_name = region_name
         self._model_id = model_id
         self._pricing = pricing
         self._cost_tracker = cost_tracker
@@ -164,6 +165,15 @@ class BedrockVerifierClient:
             raise ExternalServiceError(
                 f"Bedrock verifier returned invalid verdict {raw_verdict!r}"
             )
+        logger.info(
+            "bedrock_verifier_completed",
+            extra={
+                "region": self._region_name,
+                "model_id": self._model_id,
+                "verdict": raw_verdict,
+                "latency_ms": latency_ms,
+            },
+        )
         return _VERDICT_MAP[raw_verdict], turn_cost
 
 

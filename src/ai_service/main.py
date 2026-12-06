@@ -37,6 +37,7 @@ from ai_service.infrastructure.auth import (
     JwtVerifier,
 )
 from ai_service.infrastructure.bedrock.claude import BedrockClaudeClient
+from ai_service.infrastructure.bedrock.guardrail import BedrockGuardrailClient
 from ai_service.infrastructure.bedrock.reranker import CohereReranker
 from ai_service.infrastructure.bedrock.verifier import BedrockVerifierClient
 from ai_service.infrastructure.chunking.chunker import MarkdownDocumentChunker
@@ -54,7 +55,6 @@ from ai_service.infrastructure.fakes.models import (
     FakeReranker,
     FakeVerifierClient,
 )
-from ai_service.infrastructure.jev.client import JevGuardClient
 from ai_service.infrastructure.jobs.runner import InProcessJobRunner
 from ai_service.infrastructure.logging import configure_logging
 from ai_service.infrastructure.postgres.card_bank import PostgresCardBank
@@ -185,10 +185,10 @@ async def serve(settings: Settings | None = None) -> None:
         if cfg.guard_fake:
             guard_client = FakeGuardClient()
         else:
-            guard_client = JevGuardClient(
-                api_key=cfg.jev_api_key,
-                base_url=cfg.jev_api_url,
-                timeout_seconds=cfg.jev_timeout_seconds,
+            guard_client = BedrockGuardrailClient(
+                region_name=cfg.aws_region,
+                guardrail_id=cfg.bedrock_guardrail_id,
+                guardrail_version=cfg.bedrock_guardrail_version,
                 cost_tracker=cost_tracker,
             )
 
