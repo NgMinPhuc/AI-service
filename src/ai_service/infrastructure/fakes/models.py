@@ -128,6 +128,19 @@ class FakeLLMClient:
         max_tokens: int = 1024,
     ) -> tuple[dict[str, Any], TurnCost]:
         digest = hashlib.sha256(f"{model_id}|{system_prompt}|{user_prompt}".encode()).hexdigest()
+        cost = TurnCost(
+            prompt_tokens=max(1, len(user_prompt) // 4),
+            completion_tokens=min(max_tokens, 64),
+            estimated_cost_usd=0.0,
+            latency_ms=1,
+            model_id=model_id,
+        )
+        if "user_advice" in system_prompt and "recruiter_summary" in system_prompt:
+            return {
+                "user_advice": f"Review missing concepts and practice weak skills ({digest[:8]}).",
+                "recruiter_summary": f"Skill scores and JD fit summary ({digest[:8]}).",
+                "admin_notes": f"Session completed cleanly; check out-of-KB skills ({digest[:8]}).",
+            }, cost
         labels = list(L1Label)
         chosen_label = labels[int(digest[:2], 16) % len(labels)]
         payload: dict[str, Any] = {
@@ -148,13 +161,6 @@ class FakeLLMClient:
             "verdict": "allow",
             "reason": "ok",
         }
-        cost = TurnCost(
-            prompt_tokens=max(1, len(user_prompt) // 4),
-            completion_tokens=min(max_tokens, 64),
-            estimated_cost_usd=0.0,
-            latency_ms=1,
-            model_id=model_id,
-        )
         return payload, cost
 
 

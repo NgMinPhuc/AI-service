@@ -209,6 +209,7 @@ class SessionServiceServicer(session_service_pb2_grpc.SessionServiceServicer):
                 result.report,
                 chunk_lookup=chunk_refs,
                 skill_names=result.skill_names,
+                record=result.record,
             )
 
         return await _run_with_deadline(context, _execute)

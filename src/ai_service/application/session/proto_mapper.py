@@ -8,7 +8,7 @@ from ai import session_service_pb2, session_state_pb2
 from common import common_pb2
 
 from ai_service.domain.errors import ValidationError
-from ai_service.domain.models import CardKind, NuggetImportance
+from ai_service.domain.models import CardKind, NuggetImportance, ReportRecord
 from ai_service.domain.policy import (
     ActiveCardState,
     BetaParams,
@@ -308,8 +308,9 @@ def report_to_proto(
     *,
     chunk_lookup: Mapping[str, common_pb2.ChunkRef] | None = None,
     skill_names: Mapping[str, str] | None = None,
+    record: ReportRecord | None = None,
 ) -> session_service_pb2.BuildReportResponse:
-    """Convert domain SessionReportData to protobuf BuildReportResponse."""
+    """Convert domain SessionReportData (+ optional ReportRecord) to BuildReportResponse."""
     chunks = chunk_lookup or {}
     names = skill_names or {}
 
@@ -336,13 +337,34 @@ def report_to_proto(
             )
         )
 
-    return session_service_pb2.BuildReportResponse(
+    out_of_kb_pb = [
+        common_pb2.SkillRef(skill_id=sid, name=names.get(sid, sid))
+        for sid in report.out_of_kb_skill_ids
+    ]
+
+    resp = session_service_pb2.BuildReportResponse(
         session_id=report.session_id,
         overall_score=report.overall_score,
         skill_reports=skill_reports_pb,
-        out_of_kb_skills=[
-            common_pb2.SkillRef(skill_id=sid, name=names.get(sid, sid))
-            for sid in report.out_of_kb_skill_ids
-        ],
+        out_of_kb_skills=out_of_kb_pb,
         total_turns=report.total_turns,
     )
+    if record is not None:
+        resp.record.CopyFrom(
+            session_service_pb2.ReportRecord(
+                session_id=record.session_id,
+                overall_score=record.overall_score,
+                jd_fit_score=record.jd_fit_score,
+                skill_reports=skill_reports_pb,
+                out_of_kb_skills=out_of_kb_pb,
+                strengths=list(record.strengths),
+                cv_contradictions=list(record.cv_contradictions),
+                total_turns=record.total_turns,
+                user_advice=record.user_advice,
+                recruiter_summary=record.recruiter_summary,
+                admin_notes=record.admin_notes,
+                disclaimer=record.disclaimer,
+                trace=list(record.trace),
+            )
+        )
+    return resp

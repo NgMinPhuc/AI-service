@@ -166,6 +166,21 @@ class _ControllableLLM:
             await asyncio.sleep(self.delay_seconds)
         if self.fail:
             raise ExternalServiceError("L1 model unavailable")
+        if "user_advice" in system_prompt and "recruiter_summary" in system_prompt:
+            return (
+                {
+                    "user_advice": "Review missing nuggets and continue practicing.",
+                    "recruiter_summary": "Solid scores across core JD skills.",
+                    "admin_notes": "Session completed with out-of-KB skill noted.",
+                },
+                TurnCost(
+                    prompt_tokens=80,
+                    completion_tokens=40,
+                    estimated_cost_usd=0.0004,
+                    latency_ms=4,
+                    model_id=model_id,
+                ),
+            )
         # Extract nugget_id from prompt JSON so every card's nugget gets the configured label
         import json
 
