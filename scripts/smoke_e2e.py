@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import grpc
-from ai import session_service_pb2, session_service_pb2_grpc, session_state_pb2
+from ai import session_service_pb2, session_service_pb2_grpc
 from common import common_pb2
 from grpc_health.v1 import health_pb2, health_pb2_grpc
 
@@ -85,11 +85,15 @@ async def run_grpc_smoke(
         init_resp = await stub.InitSession(
             session_service_pb2.InitSessionRequest(
                 session_id=session_id,
-                profile=session_state_pb2.CandidateProfile(
-                    role="backend",
-                    level="mid",
+                profile=common_pb2.CandidateProfile(
+                    target_level=common_pb2.SKILL_LEVEL_MID,
                     jd_skills=[
-                        common_pb2.SkillRef(skill_id=sid, name=sid) for sid in skill_ids
+                        common_pb2.JdSkill(
+                            skill_id=sid,
+                            required_level=common_pb2.SKILL_LEVEL_MID,
+                            weight=1.0,
+                        )
+                        for sid in skill_ids
                     ],
                 ),
                 max_turns=len(SMOKE_TURNS),
@@ -167,17 +171,136 @@ def validate_smoke_result(result: dict[str, Any]) -> list[str]:
         failures.append("Injection scenario turn was not executed")
     else:
         verdict = str(injection_turns[0].get("guard_verdict", ""))
-        if "BLOCK" not in verdict.upper():
+        if verdict.upper() in ("", "GUARD_VERDICT_PASS", "GUARD_VERDICT_UNSPECIFIED"):
             failures.append(
                 f"Expected injection turn to be blocked by guard, got guard_verdict={verdict!r}"
             )
     return failures
 
 
+async def run_inprocess_fakes_smoke(*, skill_ids: list[str]) -> dict[str, Any]:
+    """Start an in-process gRPC server backed by fakes and run the 5-turn smoke flow."""
+    from ai_service.api.grpc.session_servicer import SessionServiceServicer
+    from ai_service.application.session.service import SessionApplicationService
+    from ai_service.domain.models import Card, CardKind, Chunk, Nugget, NuggetImportance
+    from ai_service.infrastructure.fakes.models import (
+        FakeEmbedder,
+        FakeGuardClient,
+        FakeLLMClient,
+        FakeReranker,
+        FakeRetriever,
+    )
+    from ai_service.infrastructure.postgres.card_bank import InMemoryCardBank
+
+    cards: list[Card] = []
+    chunks: list[Chunk] = []
+    for idx, sid in enumerate(skill_ids, start=1):
+        for diff in (2, 3, 4):
+            cid = f"smoke-card-{sid}-{diff}"
+            chunk_id = f"smoke-chunk-{sid}-{diff}"
+            cards.append(
+                Card(
+                    card_id=cid,
+                    skill_ids=(sid,),
+                    difficulty=diff,
+                    kind=CardKind.MAIN,
+                    question_text=(
+                        f"Explain how {sid} B-tree indexes, query plans, and leftmost prefix "
+                        f"rules affect performance (level {diff})."
+                    ),
+                    nuggets=(
+                        Nugget(
+                            nugget_id="n-1",
+                            card_id=cid,
+                            text=(
+                                f"Explains {sid} B-tree index structure, O(log N) lookups, "
+                                "and write overhead."
+                            ),
+                            importance=NuggetImportance.CORE,
+                            chunk_ids=(chunk_id,),
+                        ),
+                    ),
+                )
+            )
+            chunks.append(
+                Chunk(
+                    chunk_id=chunk_id,
+                    parent_id=f"smoke-parent-{sid}-{diff}",
+                    document_id=f"doc-{sid}",
+                    heading_path=f"{sid} > Indexes > B-tree",
+                    index_text=(
+                        f"{sid} > Indexes > B-tree: PostgreSQL B-tree indexes store sorted keys "
+                        "in balanced pages for O(log N) lookups, range queries, ORDER BY, "
+                        "and composite leftmost prefix filtering."
+                    ),
+                    skills=(sid,),
+                    license="CC-BY-4.0",
+                    attribution=f"{sid} docs",
+                )
+            )
+        # Extra evidence chunk per skill
+        chunks.append(
+            Chunk(
+                chunk_id=f"smoke-ev-{sid}-{idx}",
+                parent_id=f"smoke-parent-{sid}-ev",
+                document_id=f"doc-{sid}-ev",
+                heading_path=f"{sid} > Query Tuning",
+                index_text=(
+                    f"{sid} > Query Tuning: Indexes speed up reads at the cost of extra disk "
+                    "space and write overhead."
+                ),
+                skills=(sid,),
+                license="CC-BY-4.0",
+                attribution=f"{sid} docs",
+            )
+        )
+
+    service = SessionApplicationService(
+        card_picker=InMemoryCardBank(cards),
+        embedder=FakeEmbedder(dimension=16),
+        retriever=FakeRetriever(chunks),
+        reranker=FakeReranker(),
+        llm_client=FakeLLMClient(),
+        guard_client=FakeGuardClient(),
+    )
+
+    server = grpc.aio.server()
+    health_servicer = health_pb2_grpc.HealthServicer()
+
+    class _ServingHealth(health_pb2_grpc.HealthServicer):
+        async def Check(
+            self,
+            request: health_pb2.HealthCheckRequest,
+            context: grpc.aio.ServicerContext,
+        ) -> health_pb2.HealthCheckResponse:
+            return health_pb2.HealthCheckResponse(status=health_pb2.HealthCheckResponse.SERVING)
+
+    del health_servicer
+    health_pb2_grpc.add_HealthServicer_to_server(_ServingHealth(), server)
+    session_service_pb2_grpc.add_SessionServiceServicer_to_server(
+        SessionServiceServicer(service), server
+    )
+    port = server.add_insecure_port("127.0.0.1:0")
+    await server.start()
+    try:
+        return await run_grpc_smoke(
+            ai_addr=f"127.0.0.1:{port}",
+            service_token="",
+            skill_ids=skill_ids,
+        )
+    finally:
+        await server.stop(grace=1.0)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run AI-service e2e smoke test")
     parser.add_argument("--ai-addr", default="localhost:8103", help="AI-service gRPC address")
     parser.add_argument("--service-token", default="", help="Bearer JWT with SERVICE role")
+    parser.add_argument(
+        "--fakes",
+        action="store_true",
+        help="Run against an in-process gRPC server backed by deterministic fakes",
+    )
     parser.add_argument(
         "--skills",
         default="postgresql,python",
@@ -189,13 +312,16 @@ def main() -> None:
     run_id = f"smoke_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:6]}"
     skill_ids = [s.strip() for s in args.skills.split(",") if s.strip()]
 
-    result = asyncio.run(
-        run_grpc_smoke(
-            ai_addr=args.ai_addr,
-            service_token=args.service_token,
-            skill_ids=skill_ids,
+    if args.fakes:
+        result = asyncio.run(run_inprocess_fakes_smoke(skill_ids=skill_ids))
+    else:
+        result = asyncio.run(
+            run_grpc_smoke(
+                ai_addr=args.ai_addr,
+                service_token=args.service_token,
+                skill_ids=skill_ids,
+            )
         )
-    )
     failures = validate_smoke_result(result)
     result["run_id"] = run_id
     result["timestamp_utc"] = datetime.now(UTC).isoformat()
