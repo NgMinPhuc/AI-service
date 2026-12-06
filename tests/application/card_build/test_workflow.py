@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -519,6 +520,7 @@ async def test_c1_node_plan_uses_plan_targets_for_tier_b_and_split() -> None:
 
 def test_c1_cli_build_cards_blocks_without_confirm_cost_and_runs_with_flag(
     capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
     """C1 regression: build-cards blocks live mode without --confirm-cost and runs if confirmed."""
     with patch("ai_service.cli.Settings") as mock_settings_cls:
@@ -545,7 +547,16 @@ def test_c1_cli_build_cards_blocks_without_confirm_cost_and_runs_with_flag(
             "ai_service.cli._run_build_cards_live",
             new=AsyncMock(return_value=fake_report),
         ) as mock_run:
-            code_ok = cli_main(["build-cards", "--skills", "python", "--confirm-cost"])
+            code_ok = cli_main(
+                [
+                    "build-cards",
+                    "--skills",
+                    "python",
+                    "--confirm-cost",
+                    "--output-dir",
+                    str(tmp_path),
+                ]
+            )
             assert code_ok == 0
             mock_run.assert_awaited_once()
             ok_out = capsys.readouterr().out

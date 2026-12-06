@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
 import json
 import sys
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
+
+import yaml
 
 from ai_service.infrastructure.config import Settings
 from ai_service.infrastructure.embedding.parity import verify_kaggle_parity
@@ -90,23 +94,30 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Run Corrective RAG card-bank build workflow (resumable, budget-capped).",
     )
     build_cmd.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Optional YAML config (e.g. eval/configs/pilot30.yaml) with skills & limits.",
+    )
+    build_cmd.add_argument(
         "--skills",
         type=str,
         default="",
-        help="Comma-separated skill IDs (e.g. 'python,sql'). Overrides --b-ranking-tsv.",
+        help="Comma-separated skill IDs (e.g. 'python,sql'). Overrides --config/--b-ranking-tsv.",
     )
     build_cmd.add_argument(
         "--b-ranking-tsv",
         type=Path,
-        default=Path("../docs/taxonomy/b_ranking.tsv"),
+        default=Path("../docs/data/taxonomy/b_ranking.tsv"),
         help="Path to b_ranking.tsv for pilot top-N tier B skills.",
     )
     build_cmd.add_argument("--top-n", type=int, default=30)
     build_cmd.add_argument("--job-id", type=str, default=None)
-    build_cmd.add_argument("--cards-per-skill", type=int, default=5)
-    build_cmd.add_argument("--max-budget-usd", type=float, default=1.0)
-    build_cmd.add_argument("--split", type=str, default="train")
-    build_cmd.add_argument("--tier", type=int, default=2)
+    build_cmd.add_argument("--run-id", type=str, default=None)
+    build_cmd.add_argument("--cards-per-skill", type=int, default=None)
+    build_cmd.add_argument("--max-budget-usd", type=float, default=None)
+    build_cmd.add_argument("--split", type=str, default=None)
+    build_cmd.add_argument("--tier", type=int, default=None)
     build_cmd.add_argument(
         "--dry-run",
         action="store_true",
@@ -172,8 +183,6 @@ async def _run_build_cards_live(
     target_split: str,
 ) -> dict[str, object]:
     """Build real dependencies from Settings and execute CardBuildRunner."""
-    from typing import Any
-
     from psycopg_pool import AsyncConnectionPool
 
     from ai_service.application.card_build.nodes import CardBuildDeps, plan_targets
@@ -232,7 +241,7 @@ async def _run_build_cards_live(
             reranker = FakeReranker()
         else:
             reranker = CohereReranker(
-                region_name=settings.aws_region,
+                region_name=settings.bedrock_rerank_region,
                 model_id=settings.rerank_model_id,
                 cost_tracker=cost_tracker,
             )
@@ -305,6 +314,9 @@ async def _run_build_cards_live(
         )
         payload = asdict(report)
         payload["status"] = report.status.value
+        payload["pass_rate"] = round(report.pass_rate, 4)
+        payload["avg_nuggets_per_card"] = round(report.avg_nuggets_per_card, 4)
+        payload["cost_per_card_usd"] = round(report.cost_per_card_usd, 6)
         return payload
     finally:
         await pool.close()
@@ -351,27 +363,52 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report.passed_cosine_threshold else 1
 
     if args.command == "build-cards":
+        cfg_data: dict[str, Any] = {}
+        if args.config is not None:
+            raw_cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+            if isinstance(raw_cfg, dict):
+                cfg_data = raw_cfg
+
+        cards_per_skill = (
+            args.cards_per_skill
+            if args.cards_per_skill is not None
+            else int(cfg_data.get("cards_per_skill", 5))
+        )
+        max_budget_usd = (
+            args.max_budget_usd
+            if args.max_budget_usd is not None
+            else float(cfg_data.get("max_budget_usd", 1.0))
+        )
+        split = args.split if args.split is not None else str(cfg_data.get("split", "train"))
+        tier = args.tier if args.tier is not None else int(cfg_data.get("tier", 2))
+
         skills = [s.strip() for s in args.skills.split(",") if s.strip()]
+        if not skills and isinstance(cfg_data.get("skills"), list):
+            skills = [str(s).strip() for s in cfg_data["skills"] if str(s).strip()]
         if not skills and args.b_ranking_tsv.exists():
-            lines = args.b_ranking_tsv.read_text(encoding="utf-8").splitlines()
-            for line in lines[1:]:
-                cols = line.split("\t")
-                if cols and cols[0].strip():
-                    skills.append(cols[0].strip())
-                if len(skills) >= args.top_n:
-                    break
+            with args.b_ranking_tsv.open("r", encoding="utf-8", newline="") as fh:
+                reader = csv.DictReader(fh, delimiter="\t")
+                for row in reader:
+                    tech = (row.get("tech") or "").strip()
+                    if tech:
+                        skills.append(tech)
+                    if len(skills) >= args.top_n:
+                        break
         summary = {
             "command": "build-cards",
             "dry_run": bool(args.dry_run),
+            "config": str(args.config) if args.config is not None else None,
             "job_id": args.job_id,
             "skills_count": len(skills),
             "skills": skills,
-            "cards_per_skill": args.cards_per_skill,
-            "max_budget_usd": args.max_budget_usd,
-            "tier": args.tier,
-            "split": args.split,
+            "cards_per_skill": cards_per_skill,
+            "max_budget_usd": max_budget_usd,
+            "tier": tier,
+            "split": split,
             "l2_model_id": settings.l2_model_id,
             "l3_model_id": settings.l3_model_id,
+            "rerank_model_id": getattr(settings, "rerank_model_id", ""),
+            "rerank_region": getattr(settings, "bedrock_rerank_region", ""),
         }
         if args.dry_run:
             print(json.dumps(summary, indent=2))
@@ -397,13 +434,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                 settings=settings,
                 skills=skills,
                 job_id=args.job_id,
-                cards_per_skill=args.cards_per_skill,
-                max_budget_usd=args.max_budget_usd,
-                target_tier=args.tier,
-                target_split=args.split,
+                cards_per_skill=cards_per_skill,
+                max_budget_usd=max_budget_usd,
+                target_tier=tier,
+                target_split=split,
             )
         )
-        print(json.dumps({**summary, **report_payload}, indent=2))
+        from eval.harness.run_store import RunStore
+
+        run_ctx = RunStore(args.output_dir).create_run(
+            config=summary,
+            run_id=args.run_id,
+            prefix="card_build",
+        )
+        run_ctx.write_metrics(report_payload)
+        output = {
+            **summary,
+            **report_payload,
+            "run_id": run_ctx.run_id,
+            "run_dir": str(run_ctx.run_dir),
+        }
+        print(json.dumps(output, indent=2))
         return 0 if report_payload.get("status") == "completed" else 1
 
     if args.command == "eval":

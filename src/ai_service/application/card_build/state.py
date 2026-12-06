@@ -12,7 +12,7 @@ from ai_service.domain.models import Card, Chunk
 class CardBuildConfig:
     """Thresholds and model configuration for card-bank generation."""
 
-    l2_model_id: str = "anthropic.claude-sonnet-4-6"
+    l2_model_id: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
     tau: float = 0.50
     min_score: float = 0.25
     dedup_theta: float = 0.85
