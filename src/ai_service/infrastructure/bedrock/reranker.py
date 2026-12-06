@@ -117,6 +117,7 @@ class CohereReranker:
         logger.info(
             "bedrock_rerank_completed",
             extra={
+                "region": self._region_name,
                 "model_id": self._model_id,
                 "doc_count": len(texts),
                 "latency_ms": latency_ms,

@@ -190,13 +190,14 @@ class BedrockClaudeClient:
         self,
         *,
         region_name: str = "ap-southeast-1",
-        l1_model_id: str = "anthropic.claude-haiku-5-5",
-        l2_model_id: str = "anthropic.claude-sonnet-4-6",
+        l1_model_id: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+        l2_model_id: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0",
         pricing: dict[str, ModelPrice] | None = None,
         cost_tracker: CostTracker | None = None,
         boto_client: Any | None = None,
         max_attempts: int = 3,
     ) -> None:
+        self._region_name = region_name
         self._l1_model_id = l1_model_id
         self._l2_model_id = l2_model_id
         self._pricing = pricing
@@ -477,6 +478,17 @@ class BedrockClaudeClient:
             raise ExternalServiceError(
                 f"Bedrock response missing expected toolUse block {tool_name!r}"
             )
+        logger.info(
+            "bedrock_converse_completed",
+            extra={
+                "region": self._region_name,
+                "model_id": model_id,
+                "tool_name": tool_name,
+                "latency_ms": latency_ms,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+            },
+        )
         return parsed, turn_cost
 
 

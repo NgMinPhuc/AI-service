@@ -45,3 +45,43 @@ def test_fakes_allowed_in_dev() -> None:
 def test_fakes_rejected_outside_dev(env: str, flag: str) -> None:
     with pytest.raises(ValidationError, match="forbidden when APP_ENV"):
         Settings(_env_file=None, APP_ENV=env, **{flag: True})  # type: ignore[call-arg]
+
+
+def test_claude_fast_model_unifies_l1_and_l2() -> None:
+    cfg = Settings(_env_file=None, APP_ENV="dev")  # type: ignore[call-arg]
+    assert cfg.claude_fast_model_id == "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+    assert cfg.l1_model_id == cfg.claude_fast_model_id
+    assert cfg.l2_model_id == cfg.claude_fast_model_id
+
+
+@pytest.mark.parametrize("region", ["us-east-1", "eu-west-1", "ap-northeast-1"])
+def test_non_singapore_region_rejected(region: str) -> None:
+    with pytest.raises(ValidationError, match="ap-southeast-1"):
+        Settings(_env_file=None, APP_ENV="dev", AWS_REGION=region)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    ("field", "model_id"),
+    [
+        ("CLAUDE_FAST_MODEL_ID", "us.anthropic.claude-haiku-4-5-20251001-v1:0"),
+        ("CLAUDE_FAST_MODEL_ID", "eu.anthropic.claude-haiku-4-5-20251001-v1:0"),
+        ("L3_MODEL_ID", "us.amazon.nova-pro-v1:0"),
+        ("L3_MODEL_ID", "eu.amazon.nova-pro-v1:0"),
+    ],
+)
+def test_us_eu_model_prefixes_rejected(field: str, model_id: str) -> None:
+    with pytest.raises(ValidationError, match="forbidden cross-region prefix"):
+        Settings(_env_file=None, APP_ENV="dev", **{field: model_id})  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "apac.amazon.nova-pro-v1:0",
+        "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+        "anthropic.claude-haiku-4-5-20251001-v1:0",
+    ],
+)
+def test_apac_global_and_bare_models_allowed(model_id: str) -> None:
+    cfg = Settings(_env_file=None, APP_ENV="dev", CLAUDE_FAST_MODEL_ID=model_id)  # type: ignore[call-arg]
+    assert cfg.claude_fast_model_id == model_id
