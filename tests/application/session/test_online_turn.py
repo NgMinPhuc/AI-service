@@ -540,3 +540,133 @@ async def test_trace_repo_failure_is_best_effort_and_caches_request_id(
     )
     assert second is first
     assert llm.calls == 1
+
+
+class _SpyGuardClient(FakeGuardClient):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def check_input(self, text: str) -> tuple[GuardVerdict, str]:
+        self.calls += 1
+        return await super().check_input(text)
+
+
+@pytest.mark.asyncio
+async def test_passing_turn_calls_exactly_one_claude_and_one_jev() -> None:
+    """LLM_CALLS invariant: a passing turn invokes exactly 1 L1 LLM + 1 G1 Guard."""
+    card1 = _sample_card("card-calls-1")
+    card2 = _sample_card("card-calls-2")
+    picker = InMemoryCardBank([card1, card2])
+    llm = _StubLLMClient(label="covered")
+    guard = _SpyGuardClient()
+
+    svc = SessionApplicationService(
+        card_picker=picker,
+        embedder=_SpyEmbedder(),
+        retriever=FakeRetriever(list(_sample_chunks().values())),
+        reranker=_SpyReranker(fixed_card_score=0.9),
+        llm_client=llm,
+        guard_client=guard,
+    )
+    init_res = await svc.init_session(session_id="s-calls", profile=_sample_profile())
+    res = await svc.conduct_turn(
+        request_id="req-calls-1",
+        state=init_res.state,
+        answer_text="The GIL ensures only one thread executes Python bytecode at once.",
+    )
+    assert res.guard_verdict == TurnGuardVerdict.PASS
+    assert guard.calls == 1
+    assert llm.calls == 1
+    assert len(res.retrieved_sources) <= 3
+
+
+@pytest.mark.asyncio
+async def test_off_topic_blocks_before_g1_guard() -> None:
+    """Off-topic answers (rerank < tau_off) must short-circuit before calling G1 (Jev) or L1."""
+    card = _sample_card("card-off-before-g1")
+    chunks = _sample_chunks()
+    picker = InMemoryCardBank([card])
+    llm = _StubLLMClient(label="covered")
+    guard = _SpyGuardClient()
+
+    async def resolve_chunks(cids: Any) -> dict[str, Chunk]:
+        return {cid: chunks[cid] for cid in cids if cid in chunks}
+
+    svc = SessionApplicationService(
+        card_picker=picker,
+        embedder=_SpyEmbedder(),
+        retriever=FakeRetriever(list(chunks.values())),
+        reranker=_SpyReranker(fixed_card_score=0.10),
+        llm_client=llm,
+        guard_client=guard,
+        chunk_resolver=resolve_chunks,
+        tau_off=0.35,
+    )
+    init_res = await svc.init_session(session_id="s-off-g1", profile=_sample_profile())
+    res = await svc.conduct_turn(
+        request_id="req-off-g1",
+        state=init_res.state,
+        answer_text="I love baking sourdough bread on Sunday mornings with rosemary.",
+    )
+    assert res.guard_verdict == TurnGuardVerdict.OFF_TOPIC
+    assert res.action == PolicyAction.REPEAT
+    assert guard.calls == 0
+    assert llm.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_bedrock_error_maps_to_grpc_unavailable() -> None:
+    """Bedrock ExternalServiceError must map to gRPC StatusCode.UNAVAILABLE."""
+    import grpc
+    from ai import session_service_pb2, session_service_pb2_grpc
+    from common import common_pb2
+
+    from ai_service.api.grpc.session_servicer import SessionServiceServicer
+
+    card = _sample_card("card-grpc-err")
+    picker = InMemoryCardBank([card])
+    svc = SessionApplicationService(
+        card_picker=picker,
+        embedder=_SpyEmbedder(),
+        retriever=FakeRetriever(list(_sample_chunks().values())),
+        reranker=_SpyReranker(fixed_card_score=0.9),
+        llm_client=_StubLLMClient(fail=True),
+        guard_client=FakeGuardClient(),
+    )
+
+    server = grpc.aio.server()
+    session_service_pb2_grpc.add_SessionServiceServicer_to_server(
+        SessionServiceServicer(svc), server
+    )
+    port = server.add_insecure_port("127.0.0.1:0")
+    await server.start()
+    try:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
+            stub = session_service_pb2_grpc.SessionServiceStub(channel)  # type: ignore[no-untyped-call]
+            init_resp = await stub.InitSession(
+                session_service_pb2.InitSessionRequest(
+                    session_id="s-grpc-err",
+                    profile=common_pb2.CandidateProfile(
+                        target_level=common_pb2.SKILL_LEVEL_MID,
+                        jd_skills=[
+                            common_pb2.JdSkill(
+                                skill_id="python",
+                                required_level=common_pb2.SKILL_LEVEL_MID,
+                                weight=1.0,
+                            )
+                        ],
+                    ),
+                    max_turns=3,
+                )
+            )
+            with pytest.raises(grpc.aio.AioRpcError) as exc_info:
+                await stub.ConductTurn(
+                    session_service_pb2.ConductTurnRequest(
+                        request_id="req-grpc-err-1",
+                        state=init_resp.state,
+                        answer_text="The GIL ensures only one thread executes Python bytecode.",
+                    )
+                )
+            assert exc_info.value.code() == grpc.StatusCode.UNAVAILABLE
+    finally:
+        await server.stop(grace=1.0)

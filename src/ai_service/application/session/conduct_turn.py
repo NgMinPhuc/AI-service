@@ -1,8 +1,7 @@
-"""Online turn orchestration: code guard -> parallel (embed+retrieve+rerank, G1) -> L1 -> policy."""
+"""Online turn orchestration: code guard -> retrieve+rerank (off_topic) -> G1 -> L1 -> policy."""
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import inspect
 import logging
@@ -354,10 +353,31 @@ async def conduct_turn(
         is_off_topic = bool(card_scores) and max(card_scores) < tau_off
         return is_off_topic, evidence
 
-    (g1_verdict, g1_reason), (is_off_topic, evidence_chunks) = await asyncio.gather(
-        _run_g1(),
-        _run_retrieval_and_rerank(),
-    )
+    is_off_topic, evidence_chunks = await _run_retrieval_and_rerank()
+
+    if is_off_topic:
+        return await _finish_guard_blocked(
+            trace_id=trace_id,
+            request_id_hash=request_id_hash,
+            session_id=state.session_id,
+            answer_sha256=answer_sha256,
+            state=state,
+            card_picker=card_picker,
+            guard_verdict=TurnGuardVerdict.OFF_TOPIC,
+            guard_message=(
+                "Your answer appears off-topic for the current question. "
+                "Please focus on the technical topic being asked."
+            ),
+            policy_config=policy_config,
+            lead_in_threshold=lead_in_threshold,
+            chunk_resolver=chunk_resolver,
+            trace_repo=trace_repo,
+            turn_start=turn_start,
+            step_ms=step_ms,
+            retrieved_sources=tuple(evidence_chunks),
+        )
+
+    g1_verdict, g1_reason = await _run_g1()
 
     if g1_verdict == GuardVerdict.BLOCK:
         msg = (
@@ -375,28 +395,6 @@ async def conduct_turn(
             card_picker=card_picker,
             guard_verdict=TurnGuardVerdict.INJECTION,
             guard_message=msg,
-            policy_config=policy_config,
-            lead_in_threshold=lead_in_threshold,
-            chunk_resolver=chunk_resolver,
-            trace_repo=trace_repo,
-            turn_start=turn_start,
-            step_ms=step_ms,
-            retrieved_sources=tuple(evidence_chunks),
-        )
-
-    if is_off_topic:
-        return await _finish_guard_blocked(
-            trace_id=trace_id,
-            request_id_hash=request_id_hash,
-            session_id=state.session_id,
-            answer_sha256=answer_sha256,
-            state=state,
-            card_picker=card_picker,
-            guard_verdict=TurnGuardVerdict.OFF_TOPIC,
-            guard_message=(
-                "Your answer appears off-topic for the current question. "
-                "Please focus on the technical topic being asked."
-            ),
             policy_config=policy_config,
             lead_in_threshold=lead_in_threshold,
             chunk_resolver=chunk_resolver,
