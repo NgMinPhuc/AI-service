@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Protocol
 
 from ai_service.domain.models import (
@@ -14,6 +15,7 @@ from ai_service.domain.models import (
     GuardVerdict,
     L3Verdict,
     ParentChunk,
+    ToolUseLoopResult,
     TurnCost,
     TurnTrace,
 )
@@ -67,6 +69,28 @@ class LLMClient(Protocol):
         model_id: str,
         max_tokens: int = 1024,
     ) -> tuple[dict[str, Any], TurnCost]: ...
+
+
+ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+class ToolUseLLMClient(Protocol):
+    """Multi-step tool-use LLM client with hard step ceiling (A17)."""
+
+    async def converse_with_tools(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        model_id: str,
+        tools: Sequence[dict[str, Any]],
+        final_tool_name: str,
+        tool_executor: ToolExecutor,
+        max_tool_calls: int = 3,
+        max_tokens: int = 1024,
+        deadline: float | None = None,
+        trace_id: str | None = None,
+    ) -> ToolUseLoopResult: ...
 
 
 class VerifierClient(Protocol):

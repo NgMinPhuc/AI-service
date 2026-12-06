@@ -10,9 +10,15 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from typing import Any, cast
 
 from opentelemetry import trace
 
+from ai_service.application.session.agent_retrieval import (
+    DEFAULT_AGENT_TIMEOUT_SECONDS,
+    HARD_MAX_TOOL_CALLS,
+    run_agent_retrieval_and_grade,
+)
 from ai_service.application.session.grade_context import (
     L1_PROMPT_VERSION,
     build_l1_grade_context,
@@ -47,6 +53,7 @@ from ai_service.domain.ports import (
     LLMClient,
     Reranker,
     Retriever,
+    ToolUseLLMClient,
     TraceRepository,
 )
 
@@ -73,6 +80,13 @@ class TurnGuardVerdict(StrEnum):
     INJECTION = "injection"
 
 
+class RetrievalMode(StrEnum):
+    """Online retrieval strategy: fixed workflow (default) or bounded A17 agent."""
+
+    WORKFLOW = "workflow"
+    AGENT = "agent"
+
+
 @dataclass(frozen=True)
 class TurnTraceSummaryData:
     """Non-PII telemetry summary returned to Interview-service."""
@@ -84,6 +98,9 @@ class TurnTraceSummaryData:
     estimated_cost_usd: float = 0.0
     prompt_version: str = L1_PROMPT_VERSION
     step_latencies_ms: dict[str, int] = field(default_factory=dict)
+    retrieval_mode: str = RetrievalMode.WORKFLOW.value
+    llm_calls: int = 0
+    tool_calls: int = 0
 
 
 @dataclass(frozen=True)
@@ -197,10 +214,19 @@ async def conduct_turn(
     min_answer_tokens: int = DEFAULT_MIN_ANSWER_TOKENS,
     max_answer_tokens: int = DEFAULT_MAX_ANSWER_TOKENS,
     retrieve_top_k: int = DEFAULT_RETRIEVE_TOP_K,
+    retrieval_mode: str = RetrievalMode.WORKFLOW,
+    agent_max_tool_calls: int = HARD_MAX_TOOL_CALLS,
+    agent_timeout_seconds: float = DEFAULT_AGENT_TIMEOUT_SECONDS,
 ) -> ConductTurnResult:
-    """Execute one stateless online interview turn (Plan 005 Steps 3-9)."""
+    """Execute one stateless online interview turn (Plan 005 Steps 3-9; A17 agent mode)."""
     if not request_id.strip():
         raise ValidationError("request_id must not be empty")
+    try:
+        mode = RetrievalMode(retrieval_mode.strip().lower())
+    except ValueError as exc:
+        raise ValidationError(
+            f"Unsupported retrieval_mode {retrieval_mode!r}; expected 'workflow' or 'agent'"
+        ) from exc
 
     turn_start = time.perf_counter()
     trace_id = uuid.uuid4().hex
@@ -404,40 +430,83 @@ async def conduct_turn(
             retrieved_sources=tuple(evidence_chunks),
         )
 
-    # Step 6: Build versioned L1 grade context (no PII) & call L1 LLM.
-    parent_chunks: list[ParentChunk] = []
-    if parent_chunk_resolver is not None:
-        parent_ids = [c.parent_id for c in evidence_chunks if c.parent_id]
-        if parent_ids:
-            parent_chunks = await parent_chunk_resolver(parent_ids)
+    # Step 6: L1 grading — fixed workflow (default) or A17 bounded agent retrieval.
+    payload: dict[str, Any]
+    llm_cost: TurnCost
+    prompt_version: str
+    llm_calls: int
+    tool_calls: int
 
-    cv_passage = _find_cv_passage(state, active_card.cv_passage_id)
-    prompt = build_l1_grade_context(
-        question_text=active_card.question_text,
-        answer_text=answer_text,
-        nuggets=active_card.nuggets,
-        parent_chunks=parent_chunks,
-        evidence_chunks=evidence_chunks,
-        cv_passage=cv_passage,
-    )
-
-    with _tracer.start_as_current_span("turn.grade_l1") as span:
-        span.set_attribute("ai.prompt_version", prompt.prompt_version)
-        span.set_attribute("ai.model_id", l1_model_id)
+    if mode == RetrievalMode.AGENT:
+        if not hasattr(llm_client, "converse_with_tools"):
+            raise ValidationError(
+                "llm_client does not implement converse_with_tools required for A17 agent mode"
+            )
         t0 = time.perf_counter()
         try:
-            payload, llm_cost = await llm_client.generate_json(
-                system_prompt=prompt.system_prompt,
-                user_prompt=prompt.user_prompt,
+            agent_res = await run_agent_retrieval_and_grade(
+                active_card=active_card,
+                answer_text=answer_text,
+                cv_passages=state.profile.cv_passages,
+                embedder=embedder,
+                retriever=retriever,
+                reranker=reranker,
+                llm_client=cast(ToolUseLLMClient, llm_client),
                 model_id=l1_model_id,
-                max_tokens=1024,
+                max_tool_calls=agent_max_tool_calls,
+                timeout_seconds=agent_timeout_seconds,
+                retrieve_top_k=retrieve_top_k,
+                trace_id=trace_id,
+                initial_evidence_chunks=evidence_chunks,
             )
-        except ExternalServiceError:
-            raise
-        except Exception as exc:
-            raise ExternalServiceError(f"L1 grader failed: {exc}") from exc
         finally:
             step_ms["l1"] = int((time.perf_counter() - t0) * 1000)
+
+        payload = agent_res.payload
+        llm_cost = agent_res.cost
+        prompt_version = agent_res.prompt_version
+        evidence_chunks = list(agent_res.evidence_chunks)
+        llm_calls = agent_res.llm_calls
+        tool_calls = agent_res.tool_calls
+    else:
+        parent_chunks: list[ParentChunk] = []
+        if parent_chunk_resolver is not None:
+            parent_ids = [c.parent_id for c in evidence_chunks if c.parent_id]
+            if parent_ids:
+                parent_chunks = await parent_chunk_resolver(parent_ids)
+
+        cv_passage = _find_cv_passage(state, active_card.cv_passage_id)
+        prompt = build_l1_grade_context(
+            question_text=active_card.question_text,
+            answer_text=answer_text,
+            nuggets=active_card.nuggets,
+            parent_chunks=parent_chunks,
+            evidence_chunks=evidence_chunks,
+            cv_passage=cv_passage,
+        )
+
+        with _tracer.start_as_current_span("turn.grade_l1") as span:
+            span.set_attribute("ai.prompt_version", prompt.prompt_version)
+            span.set_attribute("ai.model_id", l1_model_id)
+            span.set_attribute("ai.retrieval_mode", mode.value)
+            t0 = time.perf_counter()
+            try:
+                payload, llm_cost = await llm_client.generate_json(
+                    system_prompt=prompt.system_prompt,
+                    user_prompt=prompt.user_prompt,
+                    model_id=l1_model_id,
+                    max_tokens=1024,
+                )
+            except ExternalServiceError:
+                raise
+            except Exception as exc:
+                raise ExternalServiceError(f"L1 grader failed: {exc}") from exc
+            finally:
+                step_ms["l1"] = int((time.perf_counter() - t0) * 1000)
+
+        prompt_version = prompt.prompt_version
+        llm_calls = 1
+        tool_calls = 0
 
     grades = parse_l1_grades(payload, active_card.nuggets)
 
@@ -499,8 +568,11 @@ async def conduct_turn(
         completion_tokens=llm_cost.completion_tokens,
         latency_ms=total_ms,
         estimated_cost_usd=llm_cost.estimated_cost_usd,
-        prompt_version=prompt.prompt_version,
+        prompt_version=prompt_version,
         step_latencies_ms=step_ms,
+        retrieval_mode=mode.value,
+        llm_calls=llm_calls,
+        tool_calls=tool_calls,
     )
     return ConductTurnResult(
         state=next_state,

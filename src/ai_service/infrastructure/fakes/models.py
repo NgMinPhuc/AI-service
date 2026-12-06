@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -12,8 +13,10 @@ from ai_service.domain.models import (
     GuardVerdict,
     L1Label,
     L3Verdict,
+    ToolUseLoopResult,
     TurnCost,
 )
+from ai_service.domain.ports import ToolExecutor
 
 
 def _hash_unit_float(key: str) -> float:
@@ -156,6 +159,43 @@ class FakeLLMClient:
             model_id=model_id,
         )
         return payload, cost
+
+    async def converse_with_tools(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        model_id: str,
+        tools: Sequence[dict[str, Any]],
+        final_tool_name: str,
+        tool_executor: ToolExecutor,
+        max_tool_calls: int = 3,
+        max_tokens: int = 1024,
+        deadline: float | None = None,
+        trace_id: str | None = None,
+    ) -> ToolUseLoopResult:
+        """Deterministic tool-use loop fake: optionally calls retrieve_kb once, then grades."""
+        _ = (final_tool_name, deadline, trace_id)
+        tool_names_available = {
+            str(t.get("toolSpec", {}).get("name", "")) for t in tools if isinstance(t, dict)
+        }
+        executed: list[str] = []
+        if max_tool_calls > 0 and "retrieve_kb" in tool_names_available:
+            await tool_executor("retrieve_kb", {"query": user_prompt[:120], "top_k": 3})
+            executed.append("retrieve_kb")
+        payload, cost = await self.generate_json(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            model_id=model_id,
+            max_tokens=max_tokens,
+        )
+        return ToolUseLoopResult(
+            payload=payload,
+            cost=cost,
+            llm_calls=1 + len(executed),
+            tool_calls=len(executed),
+            tool_names=tuple(executed),
+        )
 
 
 class FakeVerifierClient:

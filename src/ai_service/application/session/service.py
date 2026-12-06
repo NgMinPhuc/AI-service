@@ -7,6 +7,10 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from ai_service.application.session.agent_retrieval import (
+    DEFAULT_AGENT_TIMEOUT_SECONDS,
+    HARD_MAX_TOOL_CALLS,
+)
 from ai_service.application.session.conduct_turn import (
     DEFAULT_MAX_ANSWER_TOKENS,
     DEFAULT_MIN_ANSWER_TOKENS,
@@ -15,6 +19,7 @@ from ai_service.application.session.conduct_turn import (
     ChunkResolver,
     ConductTurnResult,
     ParentChunkResolver,
+    RetrievalMode,
     conduct_turn,
 )
 from ai_service.application.session.init import init_session
@@ -115,6 +120,9 @@ class SessionApplicationService:
         min_answer_tokens: int = DEFAULT_MIN_ANSWER_TOKENS,
         max_answer_tokens: int = DEFAULT_MAX_ANSWER_TOKENS,
         retrieve_top_k: int = DEFAULT_RETRIEVE_TOP_K,
+        retrieval_mode: str = RetrievalMode.WORKFLOW,
+        agent_max_tool_calls: int = HARD_MAX_TOOL_CALLS,
+        agent_timeout_seconds: float = DEFAULT_AGENT_TIMEOUT_SECONDS,
         idempotency_max_size: int = 1024,
         idempotency_ttl_seconds: float = 300.0,
         skill_names: Mapping[str, str] | None = None,
@@ -136,6 +144,9 @@ class SessionApplicationService:
         self._min_answer_tokens = min_answer_tokens
         self._max_answer_tokens = max_answer_tokens
         self._retrieve_top_k = retrieve_top_k
+        self._retrieval_mode = retrieval_mode
+        self._agent_max_tool_calls = agent_max_tool_calls
+        self._agent_timeout_seconds = agent_timeout_seconds
         self._idempotency = IdempotencyCache(
             max_size=idempotency_max_size,
             ttl_seconds=idempotency_ttl_seconds,
@@ -246,6 +257,9 @@ class SessionApplicationService:
             min_answer_tokens=self._min_answer_tokens,
             max_answer_tokens=self._max_answer_tokens,
             retrieve_top_k=self._retrieve_top_k,
+            retrieval_mode=self._retrieval_mode,
+            agent_max_tool_calls=self._agent_max_tool_calls,
+            agent_timeout_seconds=self._agent_timeout_seconds,
         )
         self._idempotency.put(request_id, result)
         return result
