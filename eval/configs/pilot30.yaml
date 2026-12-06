@@ -1,0 +1,49 @@
+# Pilot 30 Group B skills for offline KB card-bank build (Plan 031).
+# Selected as top-30 ranked Group B skills from taxonomy/skills.yaml
+# (derived from docs/data/taxonomy/b_ranking.tsv after license audit).
+name: pilot30
+plan_id: "031"
+tier: 2
+split: train
+cards_per_skill: 5
+max_budget_usd: 1.0
+models:
+  l2_model_id: global.anthropic.claude-haiku-4-5-20251001-v1:0
+  l3_model_id: apac.amazon.nova-pro-v1:0
+  rerank_model_id: cohere.rerank-v3-5:0
+  rerank_region: ap-northeast-1
+limits:
+  max_claude_calls_per_card: 2
+  max_verifier_calls_per_card: 2
+  max_revisions: 1
+skills:
+  - javascript
+  - git
+  - sql
+  - docker
+  - aws
+  - python
+  - linux
+  - java
+  - react
+  - nodejs
+  - typescript
+  - postgresql
+  - csharp
+  - dotnet
+  - kubernetes
+  - angular
+  - azure
+  - php
+  - sql-server
+  - redis
+  - jquery
+  - vue
+  - spring
+  - elasticsearch
+  - webpack
+  - terraform-iac
+  - express
+  - kafka
+  - go
+  - rabbitmq

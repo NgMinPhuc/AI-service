@@ -37,6 +37,19 @@ class CardBuildReport:
     total_cost_usd: float
     budget_exceeded: bool
     status: BuildJobStatus
+    total_nuggets: int = 0
+
+    @property
+    def pass_rate(self) -> float:
+        return self.cards_verified / self.processed_targets if self.processed_targets > 0 else 0.0
+
+    @property
+    def avg_nuggets_per_card(self) -> float:
+        return self.total_nuggets / self.cards_created if self.cards_created > 0 else 0.0
+
+    @property
+    def cost_per_card_usd(self) -> float:
+        return self.total_cost_usd / self.cards_created if self.cards_created > 0 else 0.0
 
 
 def make_target_key(skill_id: str, heading_path: str) -> str:
@@ -135,6 +148,7 @@ class CardBuildRunner:
         cards_merged = 0
         cards_dropped = 0
         items_skipped_weak = 0
+        total_nuggets = 0
         budget_exceeded = False
         budget_error_reason = ""
 
@@ -210,6 +224,10 @@ class CardBuildRunner:
                 cards_created += 1
                 cards_verified += 1
                 skill_counts[skill_id] = skill_counts.get(skill_id, 0) + 1
+                stored = result.get("stored_cards") or []
+                total_nuggets += sum(
+                    len(c.nuggets) for c in stored if c.kind == CardKind.MAIN
+                )
             elif outcome == "merged":
                 cards_merged += 1
             elif outcome == "skipped":
@@ -271,4 +289,5 @@ class CardBuildRunner:
             total_cost_usd=accumulated_cost,
             budget_exceeded=budget_exceeded,
             status=final_status,
+            total_nuggets=total_nuggets,
         )
