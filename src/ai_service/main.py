@@ -266,14 +266,14 @@ async def serve(settings: Settings | None = None) -> None:
         await mark_not_serving(server)
         await server.start()
 
-        # Readiness checks: DB connectivity + embedding model load (unless EMBED_FAKE=1)
+        # Readiness checks: DB connectivity + embedding model load & warmup (unless EMBED_FAKE=1)
         await _check_db_ready(pool)
         if isinstance(embedder, Qwen3CpuEmbedder):
             logger.info(
-                "loading_embed_model",
+                "warming_up_embed_model",
                 extra={"model_path": str(cfg.embed_model_path), "dim": cfg.embed_dim},
             )
-            await asyncio.to_thread(embedder.load)
+            await asyncio.to_thread(embedder.warmup)
 
         async def _resume_job(job: BuildJob) -> None:
             if job.job_type == BuildJobType.CARD_BANK:
