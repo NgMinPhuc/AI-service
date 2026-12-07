@@ -70,6 +70,11 @@ class Qwen3CpuEmbedder:
         model.max_seq_length = self._max_seq_length
         self._model = model
 
+    def warmup(self) -> None:
+        """Load the model and run a dummy encode to warm up CPU inference."""
+        self.load()
+        self._encode_sync(["warmup"])
+
     def _encode_sync(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
