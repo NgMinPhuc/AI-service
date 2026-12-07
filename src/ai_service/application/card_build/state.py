@@ -24,8 +24,8 @@ class CardBuildConfig:
     max_revisions: int = 1
     cards_per_skill: int = 5
     max_budget_usd: float = 1.0
-    target_tier: int = 2
-    target_split: str = "train"
+    target_tier: int = 1
+    target_split: str | None = None
 
 
 class DraftNuggetPayload(TypedDict):
@@ -55,7 +55,7 @@ class CardBuildState(TypedDict, total=False):
     skill_id: str
     heading_path: str
     tier: int
-    split: str
+    split: str | None
     target_main_cards_per_skill: int
     skill_chunks: dict[str, list[Chunk]]
     existing_counts: dict[str, int]

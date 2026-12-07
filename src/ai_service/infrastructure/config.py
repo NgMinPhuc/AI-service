@@ -36,16 +36,14 @@ class Settings(BaseSettings):
         alias="MIGRATIONS_DIR",
     )
 
-    # AWS Bedrock models (L1/L2 unified Haiku, L3 Nova Pro verifier, Cohere rerank, Guardrails)
-    aws_region: str = Field(default="ap-southeast-1", alias="AWS_REGION")
-    # Cohere Rerank 3.5 is not available in ap-southeast-1; ap-northeast-1 is the explicit exception
-    bedrock_rerank_region: str = Field(default="ap-northeast-1", alias="BEDROCK_RERANK_REGION")
+    # AWS Bedrock models (L1/L2 unified Haiku, L3 Nova Pro verifier, Amazon Rerank, Guardrails)
+    aws_region: str = Field(default="ap-northeast-1", alias="AWS_REGION")
     claude_fast_model_id: str = Field(
         default="global.anthropic.claude-haiku-4-5-20251001-v1:0",
         validation_alias=AliasChoices("CLAUDE_FAST_MODEL_ID", "L1_MODEL_ID", "L2_MODEL_ID"),
     )
     l3_model_id: str = Field(default="apac.amazon.nova-pro-v1:0", alias="L3_MODEL_ID")
-    rerank_model_id: str = Field(default="cohere.rerank-v3-5:0", alias="RERANK_MODEL_ID")
+    rerank_model_id: str = Field(default="amazon.rerank-v1:0", alias="RERANK_MODEL_ID")
 
     # AWS Bedrock Guardrails (G1 input guard)
     bedrock_guardrail_id: str = Field(default="", alias="BEDROCK_GUARDRAIL_ID")
@@ -109,9 +107,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_bedrock_region_and_profiles(self) -> Settings:
-        if self.aws_region.strip() != "ap-southeast-1":
+        if self.aws_region.strip() != "ap-northeast-1":
             raise ValueError(
-                f"AWS_REGION must be 'ap-southeast-1', got {self.aws_region!r}"
+                f"AWS_REGION must be 'ap-northeast-1', got {self.aws_region!r}"
             )
         for field_name, model_id in (
             ("CLAUDE_FAST_MODEL_ID", self.claude_fast_model_id),
@@ -121,7 +119,7 @@ class Settings(BaseSettings):
             if lower.startswith(("us.", "eu.")):
                 raise ValueError(
                     f"{field_name}={model_id!r} uses a forbidden cross-region prefix "
-                    "(only apac., global., or bare ap-southeast-1 model IDs are allowed)"
+                    "(only jp., apac., global., or bare ap-northeast-1 model IDs are allowed)"
                 )
         return self
 

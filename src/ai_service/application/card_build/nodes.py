@@ -124,13 +124,19 @@ def cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
     return dot / (norm_a * norm_b)
 
 
+def _matches_split(chunk_split: str, target_split: str | None) -> bool:
+    if not target_split or target_split.strip().lower() == "all":
+        return True
+    return chunk_split == target_split
+
+
 def plan_targets(
     *,
     skill_chunks: dict[str, list[Chunk]],
     existing_counts: dict[str, int],
     cards_per_skill: int = 5,
-    target_tier: int = 2,
-    target_split: str = "train",
+    target_tier: int = 1,
+    target_split: str | None = None,
 ) -> list[tuple[str, str]]:
     """Select missing (skill_id, heading_path) targets for tier B and split."""
     targets: list[tuple[str, str]] = []
@@ -141,7 +147,7 @@ def plan_targets(
             continue
         seen_headings: set[str] = set()
         for chunk in chunks:
-            if chunk.tier != target_tier or chunk.split != target_split:
+            if chunk.tier != target_tier or not _matches_split(chunk.split, target_split):
                 continue
             heading = chunk.heading_path.strip() or skill_id
             if heading in seen_headings:
@@ -214,7 +220,7 @@ async def node_retrieve(state: CardBuildState, deps: CardBuildDeps) -> CardBuild
     filtered = [
         c
         for c in expansion.chunks
-        if c.tier == target_tier and c.split == target_split
+        if c.tier == target_tier and _matches_split(c.split, target_split)
     ][: deps.config.max_chunks_for_draft]
 
     if not filtered or expansion.top_score < deps.config.min_score:
@@ -498,7 +504,9 @@ async def node_revise(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
         candidates = [
             c
             for c in broader
-            if c.tier == target_tier and c.split == target_split and c.chunk_id not in existing_ids
+            if c.tier == target_tier
+            and _matches_split(c.split, target_split)
+            and c.chunk_id not in existing_ids
         ]
         if candidates:
             if deps.reranker is not None:
