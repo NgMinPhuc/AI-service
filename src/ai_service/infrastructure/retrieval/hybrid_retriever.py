@@ -13,7 +13,8 @@ from ai_service.application.knowledge.rrf import RetrievalConfig, rrf_fuse
 from ai_service.domain.models import Chunk, ParentChunk
 from ai_service.infrastructure.postgres.kb_repo import format_halfvec
 
-_BM25_SPECIAL_RE = re.compile(r'([+\-=&|><!(){}\[\]^"~*?:\\/])')
+_BM25_STRIP_RE = re.compile(r"[><]")
+_BM25_SPECIAL_RE = re.compile(r'([+\-=&|!(){}\[\]^"~*?:\\/])')
 
 
 def escape_like_pattern(value: str) -> str:
@@ -22,8 +23,13 @@ def escape_like_pattern(value: str) -> str:
 
 
 def escape_bm25_query(query: str) -> str:
-    """Escape ParadeDB/Tantivy BM25 query syntax metacharacters."""
-    return _BM25_SPECIAL_RE.sub(r"\\\1", query)
+    """Escape ParadeDB/Tantivy BM25 query syntax metacharacters.
+
+    Range operators (`>`, `<`) are replaced with spaces because Tantivy's
+    query parser rejects backslash-escaped `\\>` in heading paths like `A > B`.
+    """
+    cleaned = _BM25_STRIP_RE.sub(" ", query)
+    return _BM25_SPECIAL_RE.sub(r"\\\1", cleaned)
 
 
 class QueryEmbedder(Protocol):

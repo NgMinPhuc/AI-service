@@ -198,7 +198,7 @@ class BedrockClaudeClient:
     def __init__(
         self,
         *,
-        region_name: str = "ap-southeast-1",
+        region_name: str = "ap-northeast-1",
         l1_model_id: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0",
         l2_model_id: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0",
         pricing: dict[str, ModelPrice] | None = None,

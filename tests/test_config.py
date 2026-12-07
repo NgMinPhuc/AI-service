@@ -54,9 +54,9 @@ def test_claude_fast_model_unifies_l1_and_l2() -> None:
     assert cfg.l2_model_id == cfg.claude_fast_model_id
 
 
-@pytest.mark.parametrize("region", ["us-east-1", "eu-west-1", "ap-northeast-1"])
-def test_non_singapore_region_rejected(region: str) -> None:
-    with pytest.raises(ValidationError, match="ap-southeast-1"):
+@pytest.mark.parametrize("region", ["us-east-1", "eu-west-1", "ap-southeast-1"])
+def test_non_tokyo_region_rejected(region: str) -> None:
+    with pytest.raises(ValidationError, match="ap-northeast-1"):
         Settings(_env_file=None, APP_ENV="dev", AWS_REGION=region)  # type: ignore[call-arg]
 
 
@@ -77,11 +77,14 @@ def test_us_eu_model_prefixes_rejected(field: str, model_id: str) -> None:
 @pytest.mark.parametrize(
     "model_id",
     [
+        "jp.anthropic.claude-haiku-4-5-20251001-v1:0",
         "apac.amazon.nova-pro-v1:0",
         "global.anthropic.claude-haiku-4-5-20251001-v1:0",
         "anthropic.claude-haiku-4-5-20251001-v1:0",
     ],
 )
-def test_apac_global_and_bare_models_allowed(model_id: str) -> None:
+def test_jp_apac_global_and_bare_models_allowed(model_id: str) -> None:
     cfg = Settings(_env_file=None, APP_ENV="dev", CLAUDE_FAST_MODEL_ID=model_id)  # type: ignore[call-arg]
     assert cfg.claude_fast_model_id == model_id
+    assert cfg.aws_region == "ap-northeast-1"
+    assert cfg.rerank_model_id == "amazon.rerank-v1:0"

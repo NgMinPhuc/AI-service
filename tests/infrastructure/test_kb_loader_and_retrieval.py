@@ -214,6 +214,13 @@ async def test_hybrid_retriever_escapes_bm25_special_characters() -> None:
     for ch in ':"()*+-/\\~^[]{}!':
         assert f"\\{ch}" in escaped
 
+    heading_query = "python Python > Lists > Comprehensions <basic>"
+    escaped_heading = escape_bm25_query(heading_query)
+    assert ">" not in escaped_heading
+    assert "<" not in escaped_heading
+    assert "Lists" in escaped_heading
+    assert "Comprehensions" in escaped_heading
+
     pool = _RecordingPool()
     retriever = HybridRetriever(
         pool=pool,  # type: ignore[arg-type]

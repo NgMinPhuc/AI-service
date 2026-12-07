@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Provision AWS Bedrock Guardrails for G1 (AI-service input guard) and G2 (CV-service CV grounding)
-# in ap-southeast-1 (Singapore). Outputs guardrail IDs and published version numbers.
+# in ap-northeast-1 (Tokyo). Outputs guardrail IDs and published version numbers.
 set -euo pipefail
 
-REGION="${AWS_REGION:-ap-southeast-1}"
+REGION="${AWS_REGION:-ap-northeast-1}"
 
 echo "Creating G1 guardrail (prompt attack + denied topics) in ${REGION}..."
 G1_ID=$(aws bedrock create-guardrail \

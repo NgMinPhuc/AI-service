@@ -180,7 +180,7 @@ async def _run_build_cards_live(
     cards_per_skill: int,
     max_budget_usd: float,
     target_tier: int,
-    target_split: str,
+    target_split: str | None,
 ) -> dict[str, object]:
     """Build real dependencies from Settings and execute CardBuildRunner."""
     from psycopg_pool import AsyncConnectionPool
@@ -241,7 +241,7 @@ async def _run_build_cards_live(
             reranker = FakeReranker()
         else:
             reranker = CohereReranker(
-                region_name=settings.bedrock_rerank_region,
+                region_name=settings.aws_region,
                 model_id=settings.rerank_model_id,
                 cost_tracker=cost_tracker,
             )
@@ -379,8 +379,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.max_budget_usd is not None
             else float(cfg_data.get("max_budget_usd", 1.0))
         )
-        split = args.split if args.split is not None else str(cfg_data.get("split", "train"))
-        tier = args.tier if args.tier is not None else int(cfg_data.get("tier", 2))
+        raw_split = args.split if args.split is not None else cfg_data.get("split")
+        split: str | None = str(raw_split) if raw_split not in (None, "") else None
+        tier = args.tier if args.tier is not None else int(cfg_data.get("tier", 1))
 
         skills = [s.strip() for s in args.skills.split(",") if s.strip()]
         if not skills and isinstance(cfg_data.get("skills"), list):
@@ -408,7 +409,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "l2_model_id": settings.l2_model_id,
             "l3_model_id": settings.l3_model_id,
             "rerank_model_id": getattr(settings, "rerank_model_id", ""),
-            "rerank_region": getattr(settings, "bedrock_rerank_region", ""),
+            "aws_region": getattr(settings, "aws_region", ""),
         }
         if args.dry_run:
             print(json.dumps(summary, indent=2))

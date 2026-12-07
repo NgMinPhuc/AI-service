@@ -44,8 +44,8 @@ def _make_chunk(
     heading_path: str = "Python > Asyncio",
     skill: str = "python",
     score: float = 0.85,
-    tier: int = 2,
-    split: str = "train",
+    tier: int = 1,
+    split: str = "dev",
 ) -> Chunk:
     return Chunk(
         chunk_id=chunk_id,

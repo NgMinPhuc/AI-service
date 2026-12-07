@@ -81,7 +81,7 @@ jobs:
         run: pytest -q
         env:
           TEST_DATABASE_URL: postgresql://ai_app:dev_ai_pw@localhost:5432/ai
-          AWS_DEFAULT_REGION: ap-southeast-1
+          AWS_DEFAULT_REGION: ap-northeast-1
           AWS_EC2_METADATA_DISABLED: "true"
 
   docker-push:

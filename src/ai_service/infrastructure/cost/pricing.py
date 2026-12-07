@@ -34,6 +34,9 @@ DEFAULT_MODEL_PRICING: dict[str, ModelPrice] = {
         input_per_1k_usd=0.0008,
         output_per_1k_usd=0.0032,
     ),
+    "amazon.rerank-v1:0": ModelPrice(
+        per_1k_searches_usd=1.0,
+    ),
     "cohere.rerank-v3-5:0": ModelPrice(
         per_1k_searches_usd=2.0,
     ),

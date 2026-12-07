@@ -2,7 +2,7 @@ FROM python:3.11-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app/src:/app/src/gen \
+    PYTHONPATH=/app/src:/app/src/gen:/app \
     GRPC_PORT=8103 \
     SKILLS_TAXONOMY_PATH=/app/taxonomy/skills.yaml \
     MIGRATIONS_DIR=/app/migrations \
@@ -17,6 +17,7 @@ RUN groupadd --gid 10001 appgroup \
 
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY eval ./eval
 COPY migrations ./migrations
 COPY taxonomy ./taxonomy
 

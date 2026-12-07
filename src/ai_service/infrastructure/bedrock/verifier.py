@@ -64,7 +64,7 @@ class BedrockVerifierClient:
     def __init__(
         self,
         *,
-        region_name: str = "ap-southeast-1",
+        region_name: str = "ap-northeast-1",
         model_id: str = "apac.amazon.nova-pro-v1:0",
         pricing: dict[str, ModelPrice] | None = None,
         cost_tracker: CostTracker | None = None,
