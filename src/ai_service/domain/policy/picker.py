@@ -22,10 +22,11 @@ class CardPicker(Protocol):
         kind: CardKind,
         difficulty: int,
         exclude_ids: Collection[str] = (),
+        prior_exclude_ids: Collection[str] = (),
         parent_card_id: str | None = None,
         target_nugget_id: str | None = None,
     ) -> Card | None:
-        """Pick best matching non-rejected card (falls back to exclude_ids if exhausted)."""
+        """Pick best matching non-rejected card (reuses prior_exclude_ids if unasked exhausted)."""
         ...
 
 

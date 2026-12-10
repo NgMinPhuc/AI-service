@@ -55,6 +55,7 @@ async def init_session(
             kind=CardKind.MAIN,
             difficulty=skill_state.current_difficulty,
             exclude_ids=state.asked_card_ids,
+            prior_exclude_ids=state.prior_asked_card_ids,
         )
         if card is not None:
             active = snapshot_card(card, skill_id)

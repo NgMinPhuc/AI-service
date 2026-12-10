@@ -60,7 +60,8 @@ def test_init_ranks_gap_then_weight_then_uncertainty_and_marks_out_of_kb() -> No
     # Gap skills first (docker weight 0.8 > k8s weight 0.6), then non-gap (python 0.9 > sql 0.5).
     assert state.skill_queue == ("docker", "k8s", "python", "sql")
     assert state.out_of_kb_skill_ids == ("rust",)
-    assert state.asked_card_ids == ("c_prev_1", "c_prev_2")
+    assert state.asked_card_ids == ()
+    assert state.prior_asked_card_ids == ("c_prev_1", "c_prev_2")
 
     # Priors: claimed -> (2, 1), unclaimed -> (1, 1)
     assert state.skill_states["python"].beta == BetaParams(2.0, 1.0)

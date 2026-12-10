@@ -70,10 +70,11 @@ message SessionState {
   int32 total_turns = 9;
   int32 max_turns = 10;
   int32 consecutive_guard_blocks = 11;
-  // asked_card_ids tracks all cards asked in this session. During InitSession, AI merges
-  // InitSessionRequest.previously_asked_card_ids into asked_card_ids so prior-session cards
-  // are not repeated.
+  // asked_card_ids tracks cards asked in the current session (hard-excluded from re-picking).
   repeated string asked_card_ids = 12;
   bool session_finished = 13;
   common.PolicyAction last_action = 14;
+  // prior_asked_card_ids tracks cards asked in previous sessions (soft-excluded: preferred
+  // unasked, reused when the unasked bank for a skill is exhausted).
+  repeated string prior_asked_card_ids = 15;
 }

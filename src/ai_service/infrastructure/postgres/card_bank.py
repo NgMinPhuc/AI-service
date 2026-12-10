@@ -203,6 +203,7 @@ class PostgresCardBank:
         kind: CardKind,
         difficulty: int,
         exclude_ids: Collection[str] = (),
+        prior_exclude_ids: Collection[str] = (),
         parent_card_id: str | None = None,
         target_nugget_id: str | None = None,
     ) -> Card | None:
@@ -233,6 +234,7 @@ class PostgresCardBank:
                 kind=kind,
                 difficulty=difficulty,
                 exclude_ids=exclude_ids,
+                prior_exclude_ids=prior_exclude_ids,
                 parent_card_id=parent_card_id,
                 target_nugget_id=target_nugget_id,
             )
@@ -343,6 +345,7 @@ class InMemoryCardBank:
         kind: CardKind,
         difficulty: int,
         exclude_ids: Collection[str] = (),
+        prior_exclude_ids: Collection[str] = (),
         parent_card_id: str | None = None,
         target_nugget_id: str | None = None,
     ) -> Card | None:
@@ -352,6 +355,7 @@ class InMemoryCardBank:
             kind=kind,
             difficulty=difficulty,
             exclude_ids=exclude_ids,
+            prior_exclude_ids=prior_exclude_ids,
             parent_card_id=parent_card_id,
             target_nugget_id=target_nugget_id,
         )
