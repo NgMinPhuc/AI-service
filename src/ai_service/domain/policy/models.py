@@ -169,6 +169,7 @@ class SessionState:
     max_turns: int = 15
     consecutive_guard_blocks: int = 0
     asked_card_ids: tuple[str, ...] = ()
+    prior_asked_card_ids: tuple[str, ...] = ()
     session_finished: bool = False
     last_action: PolicyAction = PolicyAction.UNSPECIFIED
 

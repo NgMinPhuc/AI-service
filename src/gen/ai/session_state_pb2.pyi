@@ -80,7 +80,7 @@ class SkillState(_message.Message):
     def __init__(self, skill_id: _Optional[str] = ..., beta: _Optional[_Union[BetaParams, _Mapping]] = ..., turns_asked: _Optional[int] = ..., current_difficulty: _Optional[int] = ..., seen_chunk_ids: _Optional[_Iterable[str]] = ..., evidences: _Optional[_Iterable[_Union[_common_pb2.NuggetEvidence, _Mapping]]] = ..., study_chunk_ids: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class SessionState(_message.Message):
-    __slots__ = ("schema_version", "session_id", "profile", "skill_queue", "current_skill_index", "out_of_kb_skill_ids", "skill_states", "current_card", "total_turns", "max_turns", "consecutive_guard_blocks", "asked_card_ids", "session_finished", "last_action")
+    __slots__ = ("schema_version", "session_id", "profile", "skill_queue", "current_skill_index", "out_of_kb_skill_ids", "skill_states", "current_card", "total_turns", "max_turns", "consecutive_guard_blocks", "asked_card_ids", "session_finished", "last_action", "prior_asked_card_ids")
     class SkillStatesEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -102,6 +102,7 @@ class SessionState(_message.Message):
     ASKED_CARD_IDS_FIELD_NUMBER: _ClassVar[int]
     SESSION_FINISHED_FIELD_NUMBER: _ClassVar[int]
     LAST_ACTION_FIELD_NUMBER: _ClassVar[int]
+    PRIOR_ASKED_CARD_IDS_FIELD_NUMBER: _ClassVar[int]
     schema_version: int
     session_id: str
     profile: _common_pb2.CandidateProfile
@@ -116,4 +117,5 @@ class SessionState(_message.Message):
     asked_card_ids: _containers.RepeatedScalarFieldContainer[str]
     session_finished: bool
     last_action: _common_pb2.PolicyAction
-    def __init__(self, schema_version: _Optional[int] = ..., session_id: _Optional[str] = ..., profile: _Optional[_Union[_common_pb2.CandidateProfile, _Mapping]] = ..., skill_queue: _Optional[_Iterable[str]] = ..., current_skill_index: _Optional[int] = ..., out_of_kb_skill_ids: _Optional[_Iterable[str]] = ..., skill_states: _Optional[_Mapping[str, SkillState]] = ..., current_card: _Optional[_Union[ActiveCardState, _Mapping]] = ..., total_turns: _Optional[int] = ..., max_turns: _Optional[int] = ..., consecutive_guard_blocks: _Optional[int] = ..., asked_card_ids: _Optional[_Iterable[str]] = ..., session_finished: _Optional[bool] = ..., last_action: _Optional[_Union[_common_pb2.PolicyAction, str]] = ...) -> None: ...
+    prior_asked_card_ids: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, schema_version: _Optional[int] = ..., session_id: _Optional[str] = ..., profile: _Optional[_Union[_common_pb2.CandidateProfile, _Mapping]] = ..., skill_queue: _Optional[_Iterable[str]] = ..., current_skill_index: _Optional[int] = ..., out_of_kb_skill_ids: _Optional[_Iterable[str]] = ..., skill_states: _Optional[_Mapping[str, SkillState]] = ..., current_card: _Optional[_Union[ActiveCardState, _Mapping]] = ..., total_turns: _Optional[int] = ..., max_turns: _Optional[int] = ..., consecutive_guard_blocks: _Optional[int] = ..., asked_card_ids: _Optional[_Iterable[str]] = ..., session_finished: _Optional[bool] = ..., last_action: _Optional[_Union[_common_pb2.PolicyAction, str]] = ..., prior_asked_card_ids: _Optional[_Iterable[str]] = ...) -> None: ...

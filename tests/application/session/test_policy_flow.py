@@ -255,3 +255,155 @@ async def test_exhausted_cards_switches_skill_instead_of_repeating() -> None:
     assert res.action == PolicyAction.SWITCH_SKILL
     assert res.state.current_card is not None
     assert res.state.current_card.card_id == "sql_1"
+
+
+@pytest.mark.asyncio
+async def test_prior_asked_cards_reused_when_all_used() -> None:
+    """When all cards were asked in prior sessions, init_session reuses them instead of failing."""
+    cards = [
+        Card(
+            card_id="py_1",
+            skill_ids=("python",),
+            kind=CardKind.MAIN,
+            question_text="Python Q1",
+            difficulty=2,
+            nuggets=(Nugget("py_n1", "py_1", "core", NuggetImportance.CORE, ("ch1",)),),
+        ),
+    ]
+    bank = InMemoryCardBank(cards)
+    profile = CandidateProfile(
+        cv_id="cv-reuse",
+        jd_id="jd-reuse",
+        target_level=SkillLevel.MID,
+        jd_skills=(JdSkill("python", SkillLevel.MID, 1.0),),
+    )
+
+    state = await init_session(
+        session_id="s-reuse",
+        profile=profile,
+        card_picker=bank,
+        previously_asked_card_ids=("py_1",),
+    )
+    assert not state.session_finished
+    assert state.current_card is not None
+    assert state.current_card.card_id == "py_1"
+    assert state.asked_card_ids == ("py_1",)
+    assert state.prior_asked_card_ids == ("py_1",)
+
+    # Current-session asked cards are still hard-excluded (not repeated in the same session).
+    res = await apply_turn_policy(
+        state=state,
+        card_picker=bank,
+        grades=[NuggetGrade("py_n1", NuggetLabel.COVERED, quote="good")],
+    )
+    assert res.action == PolicyAction.END_SESSION
+    assert res.state.session_finished
+    assert res.state.current_card is None
+
+
+@pytest.mark.asyncio
+async def test_prior_asked_cards_prefers_unasked_then_reuses() -> None:
+    """Unasked cards are preferred over prior-asked cards; prior-asked are reused once exhausted."""
+    cards = [
+        Card(
+            card_id="py_1",
+            skill_ids=("python",),
+            kind=CardKind.MAIN,
+            question_text="Python Q1 (prior)",
+            difficulty=2,
+            nuggets=(Nugget("py_n1", "py_1", "core", NuggetImportance.CORE, ("ch1",)),),
+        ),
+        Card(
+            card_id="py_2",
+            skill_ids=("python",),
+            kind=CardKind.MAIN,
+            question_text="Python Q2 (fresh)",
+            difficulty=2,
+            nuggets=(Nugget("py_n2", "py_2", "core", NuggetImportance.CORE, ("ch2",)),),
+        ),
+    ]
+    bank = InMemoryCardBank(cards)
+    profile = CandidateProfile(
+        cv_id="cv-pref",
+        jd_id="jd-pref",
+        target_level=SkillLevel.MID,
+        jd_skills=(JdSkill("python", SkillLevel.MID, 1.0),),
+    )
+
+    state = await init_session(
+        session_id="s-pref",
+        profile=profile,
+        card_picker=bank,
+        previously_asked_card_ids=("py_1",),
+    )
+    assert state.current_card is not None
+    assert state.current_card.card_id == "py_2"
+    assert state.asked_card_ids == ("py_2",)
+    assert state.prior_asked_card_ids == ("py_1",)
+
+    # Next ADVANCE has no unasked cards left -> reuses prior-asked py_1.
+    res = await apply_turn_policy(
+        state=state,
+        card_picker=bank,
+        grades=[NuggetGrade("py_n2", NuggetLabel.COVERED, quote="good")],
+    )
+    assert res.action == PolicyAction.ADVANCE
+    assert res.state.current_card is not None
+    assert res.state.current_card.card_id == "py_1"
+    assert res.state.asked_card_ids == ("py_2", "py_1")
+
+    # Both cards are now in current-session asked_card_ids -> hard-excluded -> END_SESSION.
+    res2 = await apply_turn_policy(
+        state=res.state,
+        card_picker=bank,
+        grades=[NuggetGrade("py_n1", NuggetLabel.COVERED, quote="good")],
+    )
+    assert res2.action == PolicyAction.END_SESSION
+    assert res2.state.session_finished
+
+
+@pytest.mark.asyncio
+async def test_proto_roundtrip_prior_asked_and_backward_compat() -> None:
+    """prior_asked_card_ids survives proto round-trip and old states without it still load."""
+    from ai import session_state_pb2
+
+    cards = [
+        Card(
+            card_id="py_1",
+            skill_ids=("python",),
+            kind=CardKind.MAIN,
+            question_text="Python Q1",
+            difficulty=2,
+            nuggets=(Nugget("py_n1", "py_1", "core", NuggetImportance.CORE, ("ch1",)),),
+        ),
+    ]
+    bank = InMemoryCardBank(cards)
+    profile = CandidateProfile(
+        cv_id="cv-pb",
+        jd_id="jd-pb",
+        target_level=SkillLevel.MID,
+        jd_skills=(JdSkill("python", SkillLevel.MID, 1.0),),
+    )
+    state = await init_session(
+        session_id="s-pb",
+        profile=profile,
+        card_picker=bank,
+        previously_asked_card_ids=("py_1", "old_card"),
+    )
+
+    pb = session_state_to_proto(state)
+    raw = pb.SerializeToString()
+    pb_loaded = session_state_pb2.SessionState()
+    pb_loaded.ParseFromString(raw)
+    restored = session_state_from_proto(pb_loaded)
+    assert restored.prior_asked_card_ids == ("py_1", "old_card")
+    assert restored.asked_card_ids == ("py_1",)
+
+    # Simulate an old serialized SessionState without field 15 (prior_asked_card_ids).
+    pb_old = session_state_to_proto(state)
+    pb_old.ClearField("prior_asked_card_ids")
+    old_loaded = session_state_pb2.SessionState()
+    old_loaded.ParseFromString(pb_old.SerializeToString())
+    restored_old = session_state_from_proto(old_loaded)
+    assert restored_old.prior_asked_card_ids == ()
+    assert restored_old.asked_card_ids == ("py_1",)

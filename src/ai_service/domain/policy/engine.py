@@ -115,12 +115,12 @@ def init_session_state(
         )
 
     # Deduplicate previously_asked_card_ids while preserving order.
-    dedup_asked: list[str] = []
-    seen_asked: set[str] = set()
+    dedup_prior: list[str] = []
+    seen_prior: set[str] = set()
     for cid in previously_asked_card_ids:
-        if cid and cid not in seen_asked:
-            seen_asked.add(cid)
-            dedup_asked.append(cid)
+        if cid and cid not in seen_prior:
+            seen_prior.add(cid)
+            dedup_prior.append(cid)
 
     finished = len(skill_queue) == 0
     return SessionState(
@@ -135,7 +135,8 @@ def init_session_state(
         total_turns=0,
         max_turns=effective_max_turns,
         consecutive_guard_blocks=0,
-        asked_card_ids=tuple(dedup_asked),
+        asked_card_ids=(),
+        prior_asked_card_ids=tuple(dedup_prior),
         session_finished=finished,
         last_action=PolicyAction.END_SESSION if finished else PolicyAction.UNSPECIFIED,
     )

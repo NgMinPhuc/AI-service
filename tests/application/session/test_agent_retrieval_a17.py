@@ -70,10 +70,11 @@ class _StaticCardPicker:
         kind: CardKind,
         difficulty: int,
         exclude_ids: Sequence[str] = (),
+        prior_exclude_ids: Sequence[str] = (),
         parent_card_id: str | None = None,
         target_nugget_id: str | None = None,
     ) -> Card | None:
-        _ = (difficulty, parent_card_id, target_nugget_id)
+        _ = (difficulty, prior_exclude_ids, parent_card_id, target_nugget_id)
         excluded = set(exclude_ids)
         for card in self._cards:
             if (
