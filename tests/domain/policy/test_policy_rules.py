@@ -1,0 +1,363 @@
+"""Unit and property tests for domain/policy (POLICY.md §1–§3)."""
+
+from __future__ import annotations
+
+import random
+from datetime import UTC, datetime
+
+import pytest
+
+from ai_service.domain.models import Card, CardKind, Nugget, NuggetImportance
+from ai_service.domain.policy import (
+    ActiveCardState,
+    BetaParams,
+    CandidateProfile,
+    CardNuggetSnapshot,
+    JdSkill,
+    NuggetEvidence,
+    NuggetGrade,
+    NuggetLabel,
+    PolicyAction,
+    PolicyConfig,
+    SkillLevel,
+    SkillState,
+    advance_difficulty,
+    apply_guard_block,
+    apply_nugget_label,
+    decide_next_action,
+    init_session_state,
+    initial_beta,
+    select_card_from_pool,
+    snapshot_card,
+    update_skill_state,
+)
+
+
+def test_init_ranks_gap_then_weight_then_uncertainty_and_marks_out_of_kb() -> None:
+    profile = CandidateProfile(
+        cv_id="cv1",
+        jd_id="jd1",
+        target_level=SkillLevel.MID,
+        cv_skill_ids=("python", "sql"),
+        jd_skills=(
+            JdSkill(skill_id="python", required_level=SkillLevel.SENIOR, weight=0.9),
+            JdSkill(skill_id="sql", required_level=SkillLevel.MID, weight=0.5),
+            JdSkill(skill_id="k8s", required_level=SkillLevel.MID, weight=0.6),
+            JdSkill(skill_id="docker", required_level=SkillLevel.JUNIOR, weight=0.8),
+            JdSkill(skill_id="rust", required_level=SkillLevel.MID, weight=1.0),
+        ),
+        gap_skill_ids=("k8s", "docker"),
+    )
+
+    state = init_session_state(
+        session_id="sess-1",
+        profile=profile,
+        available_skills={"python", "sql", "k8s", "docker"},
+        previously_asked_card_ids=("c_prev_1", "c_prev_2", "c_prev_1"),
+        max_turns=15,
+    )
+
+    # Gap skills first (docker weight 0.8 > k8s weight 0.6), then non-gap (python 0.9 > sql 0.5).
+    assert state.skill_queue == ("docker", "k8s", "python", "sql")
+    assert state.out_of_kb_skill_ids == ("rust",)
+    assert state.asked_card_ids == ()
+    assert state.prior_asked_card_ids == ("c_prev_1", "c_prev_2")
+
+    # Priors: claimed -> (2, 1), unclaimed -> (1, 1)
+    assert state.skill_states["python"].beta == BetaParams(2.0, 1.0)
+    assert state.skill_states["docker"].beta == BetaParams(1.0, 1.0)
+
+    # Starting difficulties from required_level
+    assert state.skill_states["docker"].current_difficulty == 1  # JUNIOR (1..2)
+    assert state.skill_states["k8s"].current_difficulty == 2  # MID (2..4)
+    assert state.skill_states["python"].current_difficulty == 3  # SENIOR (3..5)
+
+
+@pytest.mark.parametrize(
+    ("importance", "label", "expected_alpha", "expected_beta"),
+    [
+        (NuggetImportance.CORE, NuggetLabel.COVERED, 2.0, 1.0),
+        (NuggetImportance.CORE, NuggetLabel.PARTIAL, 1.5, 1.5),
+        (NuggetImportance.CORE, NuggetLabel.MISSING, 1.0, 2.0),
+        (NuggetImportance.CORE, NuggetLabel.CONTRADICTED, 1.0, 2.5),
+        (NuggetImportance.CORE, NuggetLabel.OUT_OF_EVIDENCE, 1.0, 1.0),
+        (NuggetImportance.DETAIL, NuggetLabel.COVERED, 1.5, 1.0),
+        (NuggetImportance.DETAIL, NuggetLabel.PARTIAL, 1.25, 1.25),
+        (NuggetImportance.DETAIL, NuggetLabel.MISSING, 1.0, 1.5),
+        (NuggetImportance.DETAIL, NuggetLabel.CONTRADICTED, 1.0, 1.75),
+        (NuggetImportance.DETAIL, NuggetLabel.OUT_OF_EVIDENCE, 1.0, 1.0),
+    ],
+)
+def test_beta_update_table_matches_policy(
+    importance: NuggetImportance,
+    label: NuggetLabel,
+    expected_alpha: float,
+    expected_beta: float,
+) -> None:
+    updated = apply_nugget_label(BetaParams(1.0, 1.0), importance, label)
+    assert updated.alpha == pytest.approx(expected_alpha)
+    assert updated.beta == pytest.approx(expected_beta)
+
+
+def test_chunk_counted_once_per_skill_and_out_of_evidence_adds_study_chunks() -> None:
+    card = ActiveCardState(
+        card_id="c1",
+        skill_id="python",
+        kind=CardKind.MAIN,
+        difficulty=2,
+        question_text="Explain GIL",
+        nuggets=(
+            CardNuggetSnapshot("n1", "GIL serializes bytecode", NuggetImportance.CORE, ("ch1",)),
+            CardNuggetSnapshot("n2", "Same chunk nugget", NuggetImportance.CORE, ("ch1",)),
+            CardNuggetSnapshot("n3", "Off-KB topic", NuggetImportance.DETAIL, ("ch2",)),
+        ),
+    )
+    ss = SkillState(skill_id="python", beta=BetaParams(1.0, 1.0))
+
+    updated, evidences = update_skill_state(
+        ss,
+        card,
+        grades=(
+            NuggetGrade("n1", NuggetLabel.COVERED, quote="GIL locks bytecode"),
+            NuggetGrade("n2", NuggetLabel.COVERED, quote="repeated chunk"),
+            NuggetGrade("n3", NuggetLabel.OUT_OF_EVIDENCE, out_of_evidence_chunk_ids=("ch_study",)),
+        ),
+    )
+
+    # n1 updated alpha (+1.0), n2 skipped because ch1 already seen, n3 out_of_evidence unchanged.
+    assert updated.beta == BetaParams(2.0, 1.0)
+    assert updated.seen_chunk_ids == ("ch1",)
+    assert updated.study_chunk_ids == ("ch_study",)
+    assert len(evidences) == 3
+
+
+def test_guard_block_first_repeats_second_marks_all_missing_and_advances() -> None:
+    profile = CandidateProfile(
+        cv_id="cv",
+        jd_id="jd",
+        jd_skills=(JdSkill("python", SkillLevel.MID, 1.0),),
+    )
+    state = init_session_state("s1", profile, available_skills={"python"})
+    card = ActiveCardState(
+        card_id="c1",
+        skill_id="python",
+        kind=CardKind.MAIN,
+        difficulty=2,
+        question_text="Q1",
+        nuggets=(
+            CardNuggetSnapshot("n1", "Core 1", NuggetImportance.CORE, ("ch1",)),
+            CardNuggetSnapshot("n2", "Detail 1", NuggetImportance.DETAIL, ("ch2",)),
+        ),
+    )
+    state = type(state)(**{**state.__dict__, "current_card": card})
+
+    # 1st block -> REPEAT, Beta and total_turns unchanged.
+    s1, act1, target1, ev1 = apply_guard_block(state)
+    assert act1 == PolicyAction.REPEAT
+    assert target1 is None
+    assert ev1 == ()
+    assert s1.consecutive_guard_blocks == 1
+    assert s1.total_turns == 0
+    assert s1.skill_states["python"].beta == BetaParams(1.0, 1.0)
+
+    # 2nd consecutive block -> all nuggets MISSING, Beta updated (+1.5), turn incremented.
+    s2, act2, target2, ev2 = apply_guard_block(s1)
+    assert s2.consecutive_guard_blocks == 0
+    assert s2.total_turns == 1
+    assert s2.skill_states["python"].turns_asked == 1
+    assert s2.skill_states["python"].beta == BetaParams(1.0, 2.5)
+    assert len(ev2) == 2
+    assert all(e.label == NuggetLabel.MISSING for e in ev2)
+    assert act2 == PolicyAction.PROBE
+    assert target2 == "n1"
+
+
+def test_action_selection_priority_and_switch_conditions() -> None:
+    profile = CandidateProfile(
+        cv_id="cv",
+        jd_id="jd",
+        jd_skills=(JdSkill("python", SkillLevel.MID, 1.0), JdSkill("sql", SkillLevel.MID, 0.8)),
+    )
+    state = init_session_state("s1", profile, available_skills={"python", "sql"})
+
+    # 1. Core contradicted takes priority over core missing
+    ev_both = (
+        NuggetEvidence("python", "n_miss", "t", NuggetImportance.CORE, NuggetLabel.MISSING),
+        NuggetEvidence("python", "n_contra", "t", NuggetImportance.CORE, NuggetLabel.CONTRADICTED),
+    )
+    assert decide_next_action(state, ev_both) == (PolicyAction.DIAGNOSE, "n_contra")
+
+    # 2. Core missing/partial -> PROBE
+    ev_probe = (
+        NuggetEvidence("python", "n_part", "t", NuggetImportance.CORE, NuggetLabel.PARTIAL),
+    )
+    assert decide_next_action(state, ev_probe) == (PolicyAction.PROBE, "n_part")
+
+    # 3. All core covered -> ADVANCE
+    ev_adv = (
+        NuggetEvidence("python", "n_cov", "t", NuggetImportance.CORE, NuggetLabel.COVERED),
+        NuggetEvidence("python", "n_det", "t", NuggetImportance.DETAIL, NuggetLabel.MISSING),
+    )
+    assert decide_next_action(state, ev_adv) == (PolicyAction.ADVANCE, None)
+
+    # 4. Switch when variance < 0.02
+    low_var_skill = SkillState(skill_id="python", beta=BetaParams(10.0, 2.0), turns_asked=1)
+    assert low_var_skill.beta.variance < 0.02
+    s_low_var = type(state)(
+        **{**state.__dict__, "skill_states": {**state.skill_states, "python": low_var_skill}}
+    )
+    assert decide_next_action(s_low_var, ev_adv) == (PolicyAction.SWITCH_SKILL, None)
+
+    # 5. Switch when turns_asked >= 4
+    max_t_skill = SkillState(skill_id="python", beta=BetaParams(1.0, 1.0), turns_asked=4)
+    s_max_t = type(state)(
+        **{**state.__dict__, "skill_states": {**state.skill_states, "python": max_t_skill}}
+    )
+    assert decide_next_action(s_max_t, ev_adv) == (PolicyAction.SWITCH_SKILL, None)
+
+    # 6. End session when total_turns >= max_turns
+    s_done = type(state)(**{**state.__dict__, "total_turns": 15, "max_turns": 15})
+    assert decide_next_action(s_done, ev_adv) == (PolicyAction.END_SESSION, None)
+
+
+def test_action_order_diagnose_probe_before_switch_skill() -> None:
+    """POLICY.md §3: diagnose -> probe take precedence over switch_skill (Var < 0.02 / T_max)."""
+    profile = CandidateProfile(
+        cv_id="cv",
+        jd_id="jd",
+        jd_skills=(JdSkill("python", SkillLevel.MID, 1.0), JdSkill("sql", SkillLevel.MID, 0.8)),
+    )
+    state = init_session_state("s1", profile, available_skills={"python", "sql"})
+
+    ev_contra = (
+        NuggetEvidence("python", "n_c", "t", NuggetImportance.CORE, NuggetLabel.CONTRADICTED),
+    )
+    ev_missing = (
+        NuggetEvidence("python", "n_m", "t", NuggetImportance.CORE, NuggetLabel.MISSING),
+    )
+    ev_covered = (
+        NuggetEvidence("python", "n_ok", "t", NuggetImportance.CORE, NuggetLabel.COVERED),
+    )
+
+    # Low variance (< 0.02) AND T_max reached (turns_asked == 4)
+    saturated_skill = SkillState(skill_id="python", beta=BetaParams(10.0, 2.0), turns_asked=4)
+    assert saturated_skill.beta.variance < 0.02
+    s_sat = type(state)(
+        **{**state.__dict__, "skill_states": {**state.skill_states, "python": saturated_skill}}
+    )
+
+    assert decide_next_action(s_sat, ev_contra) == (PolicyAction.DIAGNOSE, "n_c")
+    assert decide_next_action(s_sat, ev_missing) == (PolicyAction.PROBE, "n_m")
+    assert decide_next_action(s_sat, ev_covered) == (PolicyAction.SWITCH_SKILL, None)
+
+
+def test_advance_difficulty_clamps_to_jd_range() -> None:
+    cfg = PolicyConfig()
+    assert advance_difficulty(1, SkillLevel.JUNIOR, cfg) == 2
+    assert advance_difficulty(2, SkillLevel.JUNIOR, cfg) == 2
+    assert advance_difficulty(3, SkillLevel.SENIOR, cfg) == 4
+    assert advance_difficulty(5, SkillLevel.SENIOR, cfg) == 5
+
+
+def test_card_selection_skips_rejected_and_prefers_unasked() -> None:
+    cards = [
+        Card(
+            card_id="c_rej",
+            skill_ids=("python",),
+            kind=CardKind.MAIN,
+            question_text="Rejected",
+            difficulty=2,
+            rejected_at=datetime.now(tz=UTC),
+        ),
+        Card(
+            card_id="c1",
+            skill_ids=("python",),
+            kind=CardKind.MAIN,
+            question_text="Q1",
+            difficulty=2,
+        ),
+        Card(
+            card_id="c2",
+            skill_ids=("python",),
+            kind=CardKind.MAIN,
+            question_text="Q2",
+            difficulty=3,
+        ),
+    ]
+
+    picked1 = select_card_from_pool(cards, skill_id="python", kind=CardKind.MAIN, difficulty=2)
+    assert picked1 is not None and picked1.card_id == "c1"
+
+    picked2 = select_card_from_pool(
+        cards, skill_id="python", kind=CardKind.MAIN, difficulty=2, exclude_ids=("c1",)
+    )
+    assert picked2 is not None and picked2.card_id == "c2"
+
+    # When all non-rejected cards are excluded in the current session, return None.
+    picked3 = select_card_from_pool(
+        cards, skill_id="python", kind=CardKind.MAIN, difficulty=2, exclude_ids=("c1", "c2")
+    )
+    assert picked3 is None
+
+    # Cards from prior sessions (`prior_exclude_ids`) are avoided while unasked cards exist,
+    # and only reused when the unasked bank is exhausted.
+    picked4 = select_card_from_pool(
+        cards, skill_id="python", kind=CardKind.MAIN, difficulty=2, prior_exclude_ids=("c1",)
+    )
+    assert picked4 is not None and picked4.card_id == "c2"
+
+    picked5 = select_card_from_pool(
+        cards,
+        skill_id="python",
+        kind=CardKind.MAIN,
+        difficulty=2,
+        prior_exclude_ids=("c1", "c2"),
+    )
+    assert picked5 is not None and picked5.card_id == "c1"
+
+
+def test_property_beta_positive_turns_bounded_no_premature_repeat() -> None:
+    """Deterministic property test across 200 randomized trajectories."""
+    rng = random.Random(42)
+    labels = list(NuggetLabel)
+    importances = [NuggetImportance.CORE, NuggetImportance.DETAIL]
+
+    for seed_idx in range(200):
+        claimed = rng.choice([True, False])
+        beta = initial_beta(claimed)
+        for _ in range(20):
+            imp = rng.choice(importances)
+            lbl = rng.choice(labels)
+            beta = apply_nugget_label(beta, imp, lbl)
+            assert beta.alpha > 0.0
+            assert beta.beta > 0.0
+            assert 0.0 < beta.mean < 1.0
+            assert beta.variance > 0.0
+
+        # Card selection never repeats while unasked cards exist
+        n_cards = rng.randint(2, 6)
+        pool = [
+            Card(
+                card_id=f"s{seed_idx}_c{i}",
+                skill_ids=("python",),
+                kind=CardKind.MAIN,
+                question_text=f"Q{i}",
+                difficulty=rng.randint(1, 5),
+                nuggets=(Nugget(f"n{i}", f"s{seed_idx}_c{i}", "text"),),
+            )
+            for i in range(n_cards)
+        ]
+        asked: list[str] = []
+        for _ in range(n_cards):
+            picked = select_card_from_pool(
+                pool,
+                skill_id="python",
+                kind=CardKind.MAIN,
+                difficulty=rng.randint(1, 5),
+                exclude_ids=asked,
+            )
+            assert picked is not None
+            assert picked.card_id not in asked
+            asked.append(picked.card_id)
+            snap = snapshot_card(picked, "python")
+            assert snap.card_id == picked.card_id

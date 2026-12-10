@@ -1,0 +1,11 @@
+version: v2
+clean: true
+managed:
+  enabled: false
+plugins:
+  - remote: buf.build/protocolbuffers/python:v35.1
+    out: src/gen
+  - remote: buf.build/protocolbuffers/pyi:v35.1
+    out: src/gen
+  - remote: buf.build/grpc/python:v1.71.0
+    out: src/gen

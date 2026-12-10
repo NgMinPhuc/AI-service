@@ -1,0 +1,14 @@
+ablation_id: A5
+suite: workflow
+split: dev
+seed: 42
+budget_cap_usd: 1.0
+params:
+  agentic_retrieve: false
+  query_expand: true
+  verifier: cross_family
+  max_revise: 1
+  dedup_enabled: true
+adapters:
+  generator_model: claude-sonnet
+  verifier_model: jev-nli

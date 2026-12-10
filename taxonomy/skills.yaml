@@ -1,0 +1,1914 @@
+# Canonical skill taxonomy seed for AI-service and CV-service (ADR-0002).
+#
+# DO NOT EDIT MANUALLY. Regenerate via:
+#   python3 taxonomy/generate_skills.py
+#
+# Sources & Licenses:
+#   - Stack Overflow Tags & Tag Synonyms: CC-BY-SA-4.0 (Attribution: Stack Overflow contributors)
+#     https://stackoverflow.com/help/licensing
+#   - Stack Overflow Developer Survey 2016-2025 (aggregated ranking): ODbL-1.0 (cell contents DbCL)
+#     https://github.com/StackExchange/Survey
+#   - Djinni Recruitment Dataset (JD share in b_ranking.tsv): MIT (Drushchak & Romanyshyn, UNLP 2024)
+#     https://huggingface.co/datasets/lang-uk/recruitment-dataset-job-descriptions-english
+#
+# Notice: Derived fields from CC-BY-SA-4.0 and ODbL-1.0 sources require attribution and share-alike.
+
+schema_version: 1
+count: 208
+alias_count: 282
+generated_from: "taxonomy/generate_skills.py"
+sources:
+  - id: kb-index-group-b
+    path: "docs/data/kb/INDEX.tsv"
+    role: "Canonical list of 208 Group B interviewable skills"
+  - id: b-ranking
+    path: "docs/data/taxonomy/b_ranking.tsv"
+    role: "SO Developer Survey 2016-2025 x Djinni JD ranking (rank, category, score)"
+    revision: 9dd5c163b7ec09ce5503f711c37a99dbd80ff3c7
+    license: "ODbL-1.0 AND MIT"
+    attribution: "Stack Exchange Survey (ODbL-1.0); Djinni Recruitment Dataset (MIT)"
+  - id: so-tag-synonyms
+    path: "docs/data/taxonomy/stackoverflow/tag_synonyms.tsv"
+    url: "https://api.stackexchange.com/2.3/tags/synonyms?site=stackoverflow"
+    revision: snapshot 2026-11-29
+    source_sha256: 5712599d797bbf260fb4ecc7ee48ca177bc99348f6c0ace30270dec9af208e9d
+    license: "CC-BY-SA-4.0"
+    license_url: "https://stackoverflow.com/help/licensing"
+    attribution: "Stack Overflow contributors"
+  - id: so-tags-dump
+    path: "docs/data/taxonomy/stackoverflow/tags_full_dump_2024-04.tsv"
+    url: "https://archive.org/download/stackexchange/stackoverflow.com-Tags.7z"
+    revision: "archive.org item 'stackexchange', Tags.xml dated 2024-04-07"
+    source_sha256: 9241c8c3d2135fd96604521f73b4602f32adc0c5a2b7cdd68a5150d61ace0358
+    license: "CC-BY-SA-4.0"
+    license_url: "https://archive.org/download/stackexchange/license.txt"
+    attribution: "Stack Overflow contributors"
+  - id: b-candidates-100plus
+    path: "docs/data/taxonomy/b_candidates_100plus.tsv"
+    role: "Stack Overflow tag mapping for Group B skills promoted beyond b_ranking.tsv"
+    license: "CC-BY-SA-4.0"
+licenses:
+  - "CC-BY-SA-4.0"
+  - "ODbL-1.0"
+  - "MIT"
+skills:
+  - id: airflow
+    name: Apache Airflow
+    category: data
+    tier: B
+    so_tag: airflow
+    so_tag_count: 10558
+    aliases:
+      - airflow-scheduler
+      - apache-airflow
+  - id: akka
+    name: Akka
+    category: web
+    tier: B
+    so_tag: akka
+    so_tag_count: 8206
+    aliases: []
+  - id: alpinejs
+    name: Alpine.js
+    category: web
+    tier: B
+    so_tag: alpine.js
+    so_tag_count: 1051
+    aliases:
+      - alpine.js
+  - id: android
+    name: Android
+    category: mobile
+    tier: B
+    so_tag: android
+    so_tag_count: 1417189
+    aliases:
+      - android-api
+      - android-application
+      - android-device
+      - android-framework
+      - android-sdk
+      - android-ui
+  - id: angular
+    name: Angular
+    category: web
+    tier: B
+    rank: 17
+    score: 0.1299
+    so_tag: angular
+    so_tag_count: 304119
+    aliases:
+      - angular2
+      - angular4
+      - angular4.x
+  - id: ansible
+    name: Ansible
+    category: devops
+    tier: B
+    rank: 39
+    score: 0.0449
+    so_tag: ansible
+    so_tag_count: 22682
+    aliases:
+      - ansible-playbook
+  - id: apache-httpd
+    name: Apache HTTP Server
+    category: devops
+    tier: B
+    so_tag: apache
+    so_tag_count: 92455
+    aliases:
+      - apache
+      - httpd
+  - id: arduino
+    name: Arduino
+    category: systems
+    tier: B
+    so_tag: arduino
+    so_tag_count: 19456
+    aliases: []
+  - id: authentication
+    name: Authentication
+    category: security
+    tier: B
+    so_tag: authentication
+    so_tag_count: 75773
+    aliases:
+      - auth
+      - authenticate
+      - login
+      - logon
+  - id: aws
+    name: AWS
+    category: cloud
+    tier: B
+    rank: 5
+    score: 0.2495
+    so_tag: amazon-web-services
+    so_tag_count: 158423
+    aliases:
+      - amazon-web-services
+  - id: axios
+    name: Axios
+    category: web
+    tier: B
+    so_tag: axios
+    so_tag_count: 24701
+    aliases: []
+  - id: azure
+    name: Azure
+    category: cloud
+    tier: B
+    rank: 18
+    score: 0.1262
+    so_tag: azure
+    so_tag_count: 139481
+    aliases:
+      - az
+      - windows-azure
+  - id: azure-devops
+    name: Azure DevOps
+    category: devops
+    tier: B
+    so_tag: azure-devops
+    so_tag_count: 31434
+    aliases:
+      - team-foundation-service
+      - vso
+      - vsts
+  - id: babel
+    name: Babel
+    category: tooling
+    tier: B
+    so_tag: babeljs
+    so_tag_count: 9754
+    aliases:
+      - babeljs
+  - id: backbone
+    name: Backbone.js
+    category: web
+    tier: B
+    so_tag: backbone.js
+    so_tag_count: 20615
+    aliases:
+      - backbone.js
+      - backbonejs
+  - id: beam
+    name: Apache Beam
+    category: data
+    tier: B
+    so_tag: apache-beam
+    so_tag_count: 4824
+    aliases:
+      - apache-beam
+  - id: boost
+    name: Boost
+    category: systems
+    tier: B
+    so_tag: boost
+    so_tag_count: 27799
+    aliases: []
+  - id: bootstrap
+    name: Bootstrap
+    category: web
+    tier: B
+    so_tag: twitter-bootstrap
+    so_tag_count: 103106
+    aliases:
+      - twitter-bootstrap
+  - id: caching
+    name: Caching
+    category: fundamentals
+    tier: B
+    so_tag: caching
+    so_tag_count: 38321
+    aliases:
+      - cache
+      - cached
+  - id: cassandra
+    name: Cassandra
+    category: database
+    tier: B
+    rank: 62
+    score: 0.0152
+    so_tag: cassandra
+    so_tag_count: 20820
+    aliases:
+      - apache-cassandra
+  - id: celery
+    name: Celery
+    category: devops
+    tier: B
+    so_tag: celery
+    so_tag_count: 9083
+    aliases: []
+  - id: clojure
+    name: Clojure
+    category: language
+    tier: B
+    so_tag: clojure
+    so_tag_count: 17676
+    aliases: []
+  - id: cmake
+    name: CMake
+    category: systems
+    tier: B
+    so_tag: cmake
+    so_tag_count: 28474
+    aliases: []
+  - id: cobol
+    name: COBOL
+    category: language
+    tier: B
+    so_tag: cobol
+    so_tag_count: 1744
+    aliases: []
+  - id: codeigniter
+    name: CodeIgniter
+    category: web
+    tier: B
+    so_tag: codeigniter
+    so_tag_count: 69554
+    aliases:
+      - codeigniter-form-helper
+      - codeigniter-hmvc
+      - codeigniter-pagination
+      - codeigniter-routing
+      - codeigniter-url
+  - id: concurrency
+    name: Concurrency
+    category: fundamentals
+    tier: B
+    so_tag: multithreading
+    so_tag_count: 140251
+    aliases:
+      - concurency
+      - concurrent
+      - concurrent-programming
+      - cross-threading
+      - multithread
+      - multithreading
+      - thread
+      - threading
+      - threads
+  - id: cordova
+    name: Cordova
+    category: mobile
+    tier: B
+    so_tag: cordova
+    so_tag_count: 61633
+    aliases:
+      - apache-cordova
+  - id: couchdb
+    name: CouchDB
+    category: database
+    tier: B
+    so_tag: couchdb
+    so_tag_count: 6153
+    aliases: []
+  - id: csharp
+    name: "C#"
+    category: language
+    tier: B
+    rank: 14
+    score: 0.1361
+    so_tag: "c#"
+    so_tag_count: 1615192
+    aliases:
+      - "c#"
+      - "c#.net"
+      - c-sharp
+      - "visual-c#"
+  - id: css
+    name: CSS
+    category: web
+    tier: B
+    so_tag: css
+    so_tag_count: 804268
+    aliases:
+      - box-shadow
+      - box-sizing
+      - css-classes
+      - css-layout
+      - css-reset
+      - css2
+      - css3
+      - dynamic-css
+      - font-weight
+      - inline-block
+      - max-height
+      - max-width
+      - min-height
+      - min-width
+  - id: cuda
+    name: CUDA
+    category: systems
+    tier: B
+    so_tag: cuda
+    so_tag_count: 14432
+    aliases:
+      - cuda-kernel
+      - cudamalloc
+  - id: cypress
+    name: Cypress
+    category: testing
+    tier: B
+    so_tag: cypress
+    so_tag_count: 9865
+    aliases: []
+  - id: d3
+    name: D3.js
+    category: web
+    tier: B
+    so_tag: d3.js
+    so_tag_count: 39338
+    aliases:
+      - d3.js
+      - d3.js-v4
+      - d3js
+      - d3v4
+  - id: dart
+    name: Dart
+    category: language
+    tier: B
+    rank: 64
+    score: 0.0117
+    so_tag: dart
+    so_tag_count: 93752
+    aliases:
+      - dart-null-safety
+  - id: dask
+    name: Dask
+    category: data
+    tier: B
+    so_tag: dask
+    so_tag_count: 4544
+    aliases: []
+  - id: dbt
+    name: dbt
+    category: data
+    tier: B
+    so_tag: dbt
+    so_tag_count: 1405
+    aliases: []
+  - id: deep-learning
+    name: Deep Learning
+    category: ml
+    tier: B
+    so_tag: deep-learning
+    so_tag_count: 27712
+    aliases: []
+  - id: deno
+    name: Deno
+    category: web
+    tier: B
+    rank: 71
+    score: 0.001
+    so_tag: deno
+    so_tag_count: 1008
+    aliases: []
+  - id: design-patterns
+    name: Design Patterns
+    category: fundamentals
+    tier: B
+    so_tag: design-patterns
+    so_tag_count: 32119
+    aliases:
+      - design-pattern
+      - gang-of-four
+      - gof
+      - pattern
+      - patterns
+  - id: django
+    name: Django
+    category: web
+    tier: B
+    rank: 42
+    score: 0.0408
+    so_tag: django
+    so_tag_count: 311803
+    aliases: []
+  - id: docker
+    name: Docker
+    category: devops
+    tier: B
+    rank: 4
+    score: 0.2594
+    so_tag: docker
+    so_tag_count: 137446
+    aliases:
+      - dockerfile
+  - id: dotnet
+    name: ".NET"
+    category: web
+    tier: B
+    rank: 15
+    score: 0.1336
+    so_tag: ".net"
+    so_tag_count: 337923
+    aliases:
+      - ".net"
+      - ".net-framework"
+  - id: dotnet-maui
+    name: ".NET MAUI"
+    category: mobile
+    tier: B
+    so_tag: maui
+    so_tag_count: 6593
+    aliases:
+      - ".net-maui"
+      - maui
+  - id: dsa
+    name: "Data Structures & Algorithms"
+    category: fundamentals
+    tier: B
+    so_tag: algorithm
+    so_tag_count: 120578
+    aliases:
+      - algorithm
+      - algorithm-design
+      - algorithms
+  - id: duckdb
+    name: DuckDB
+    category: database
+    tier: B
+    rank: 72
+    score: 0
+    so_tag: duckdb
+    so_tag_count: 276
+    aliases: []
+  - id: elasticsearch
+    name: Elasticsearch
+    category: database
+    tier: B
+    rank: 30
+    score: 0.0704
+    so_tag: elasticsearch
+    so_tag_count: 58518
+    aliases:
+      - elastic
+  - id: electron
+    name: Electron
+    category: desktop
+    tier: B
+    so_tag: electron
+    so_tag_count: 15416
+    aliases: []
+  - id: elixir
+    name: Elixir
+    category: language
+    tier: B
+    rank: 66
+    score: 0.0067
+    so_tag: elixir
+    so_tag_count: 9561
+    aliases: []
+  - id: ember
+    name: Ember.js
+    category: web
+    tier: B
+    so_tag: ember.js
+    so_tag_count: 23979
+    aliases:
+      - ember.js
+      - emberjs
+  - id: entity-framework
+    name: Entity Framework
+    category: database
+    tier: B
+    so_tag: entity-framework
+    so_tag_count: 91793
+    aliases:
+      - ef
+  - id: envoy
+    name: Envoy
+    category: devops
+    tier: B
+    so_tag: envoyproxy
+    so_tag_count: 848
+    aliases:
+      - envoyproxy
+  - id: erlang
+    name: Erlang
+    category: language
+    tier: B
+    so_tag: erlang
+    so_tag_count: 9658
+    aliases: []
+  - id: eslint
+    name: ESLint
+    category: tooling
+    tier: B
+    so_tag: eslint
+    so_tag_count: 6839
+    aliases: []
+  - id: ethereum
+    name: Ethereum
+    category: blockchain
+    tier: B
+    so_tag: ethereum
+    so_tag_count: 6804
+    aliases: []
+  - id: express
+    name: Express
+    category: web
+    tier: B
+    rank: 33
+    score: 0.0614
+    so_tag: express
+    so_tag_count: 95509
+    aliases:
+      - express.js
+      - expressjs
+  - id: fastapi
+    name: FastAPI
+    category: web
+    tier: B
+    rank: 60
+    score: 0.0158
+    so_tag: fastapi
+    so_tag_count: 6657
+    aliases: []
+  - id: ffmpeg
+    name: FFmpeg
+    category: systems
+    tier: B
+    so_tag: ffmpeg
+    so_tag_count: 26052
+    aliases: []
+  - id: flask
+    name: Flask
+    category: web
+    tier: B
+    rank: 47
+    score: 0.0322
+    so_tag: flask
+    so_tag_count: 55545
+    aliases: []
+  - id: flink
+    name: Apache Flink
+    category: data
+    tier: B
+    so_tag: apache-flink
+    so_tag_count: 7725
+    aliases:
+      - apache-flink
+  - id: flutter
+    name: Flutter
+    category: mobile
+    tier: B
+    rank: 55
+    score: 0.0241
+    so_tag: flutter
+    so_tag_count: 176318
+    aliases:
+      - flutter-android
+      - flutter-desktop
+      - flutter-ios
+      - flutter-layout
+      - flutter-provider
+      - flutter-test
+      - flutter-web
+      - flutter-widget
+  - id: fortran
+    name: Fortran
+    category: language
+    tier: B
+    so_tag: fortran
+    so_tag_count: 13046
+    aliases: []
+  - id: fsharp
+    name: "F#"
+    category: language
+    tier: B
+    so_tag: "f#"
+    so_tag_count: 16979
+    aliases:
+      - "f#"
+  - id: gatsby
+    name: Gatsby
+    category: web
+    tier: B
+    so_tag: gatsby
+    so_tag_count: 5966
+    aliases: []
+  - id: ggplot2
+    name: ggplot2
+    category: data
+    tier: B
+    so_tag: ggplot2
+    so_tag_count: 56287
+    aliases:
+      - ggplot
+      - qplot
+  - id: git
+    name: Git
+    category: devops
+    tier: B
+    rank: 2
+    score: 0.3475
+    so_tag: git
+    so_tag_count: 152228
+    aliases: []
+  - id: github-actions
+    name: GitHub Actions
+    category: devops
+    tier: B
+    so_tag: github-actions
+    so_tag_count: 10367
+    aliases: []
+  - id: go
+    name: Go
+    category: language
+    tier: B
+    rank: 35
+    score: 0.0527
+    so_tag: go
+    so_tag_count: 72871
+    aliases:
+      - golang
+  - id: gradle
+    name: Gradle
+    category: tooling
+    tier: B
+    so_tag: gradle
+    so_tag_count: 52088
+    aliases: []
+  - id: grafana
+    name: Grafana
+    category: devops
+    tier: B
+    so_tag: grafana
+    so_tag_count: 5850
+    aliases: []
+  - id: graphql
+    name: GraphQL
+    category: web
+    tier: B
+    so_tag: graphql
+    so_tag_count: 21072
+    aliases: []
+  - id: groovy
+    name: Groovy
+    category: language
+    tier: B
+    so_tag: groovy
+    so_tag_count: 30197
+    aliases: []
+  - id: grpc
+    name: gRPC
+    category: web
+    tier: B
+    so_tag: grpc
+    so_tag_count: 6618
+    aliases: []
+  - id: hadoop
+    name: Apache Hadoop
+    category: data
+    tier: B
+    so_tag: hadoop
+    so_tag_count: 44387
+    aliases: []
+  - id: haskell
+    name: Haskell
+    category: language
+    tier: B
+    so_tag: haskell
+    so_tag_count: 51249
+    aliases: []
+  - id: hf-transformers
+    name: Hugging Face Transformers
+    category: ml
+    tier: B
+    rank: 68
+    score: 0.004
+    so_tag: huggingface-transformers
+    so_tag_count: 3261
+    aliases:
+      - huggingface-transformers
+  - id: hibernate
+    name: Hibernate
+    category: database
+    tier: B
+    so_tag: hibernate
+    so_tag_count: 95040
+    aliases: []
+  - id: hive
+    name: Apache Hive
+    category: data
+    tier: B
+    so_tag: hive
+    so_tag_count: 21893
+    aliases:
+      - apache-hive
+      - hiveql
+  - id: html
+    name: HTML
+    category: web
+    tier: B
+    so_tag: html
+    so_tag_count: 1187348
+    aliases:
+      - div
+      - divs
+      - html-tag
+      - html5
+      - span
+      - webpage
+  - id: http-rest
+    name: HTTP / REST
+    category: web
+    tier: B
+    so_tag: rest
+    so_tag_count: 93143
+    aliases:
+      - rest
+      - rest-api
+      - restapi
+      - restful
+      - restful-architecture
+      - restful-web-services
+  - id: influxdb
+    name: InfluxDB
+    category: database
+    tier: B
+    so_tag: influxdb
+    so_tag_count: 3015
+    aliases: []
+  - id: ionic
+    name: Ionic
+    category: mobile
+    tier: B
+    so_tag: ionic-framework
+    so_tag_count: 48676
+    aliases:
+      - ionic-framework
+  - id: istio
+    name: Istio
+    category: devops
+    tier: B
+    so_tag: istio
+    so_tag_count: 2684
+    aliases: []
+  - id: jakarta-ee
+    name: Jakarta EE
+    category: web
+    tier: B
+    so_tag: jakarta-ee
+    so_tag_count: 29367
+    aliases:
+      - j2ee
+      - java-ee
+      - jee
+  - id: java
+    name: Java
+    category: language
+    tier: B
+    rank: 8
+    score: 0.2131
+    so_tag: java
+    so_tag_count: 1917340
+    aliases:
+      - ".java"
+      - core-java
+      - j2se
+      - java-libraries
+      - java-se
+      - javax
+      - jdk
+      - jre
+      - openjdk
+      - oraclejdk
+  - id: javafx
+    name: JavaFX
+    category: desktop
+    tier: B
+    so_tag: javafx
+    so_tag_count: 38564
+    aliases: []
+  - id: javascript
+    name: JavaScript
+    category: language
+    tier: B
+    rank: 1
+    score: 0.4125
+    so_tag: javascript
+    so_tag_count: 2528894
+    aliases:
+      - ".js"
+      - ecmascript
+      - javascript-execution
+      - javascript-library
+      - js
+      - vanilla-javascript
+      - vanilla-js
+      - vanillajs
+  - id: jdbc
+    name: JDBC
+    category: database
+    tier: B
+    so_tag: jdbc
+    so_tag_count: 33351
+    aliases:
+      - jdbc-driver
+  - id: jenkins
+    name: Jenkins
+    category: devops
+    tier: B
+    so_tag: jenkins
+    so_tag_count: 50779
+    aliases: []
+  - id: jest
+    name: Jest
+    category: testing
+    tier: B
+    so_tag: jestjs
+    so_tag_count: 22973
+    aliases:
+      - jestjs
+  - id: jmeter
+    name: Apache JMeter
+    category: testing
+    tier: B
+    so_tag: jmeter
+    so_tag_count: 19626
+    aliases: []
+  - id: jquery
+    name: jQuery
+    category: web
+    tier: B
+    rank: 26
+    score: 0.0815
+    so_tag: jquery
+    so_tag_count: 1034760
+    aliases:
+      - addclass
+      - jquery-callback
+      - removeclass
+      - toggleclass
+  - id: json
+    name: JSON
+    category: fundamentals
+    tier: B
+    so_tag: json
+    so_tag_count: 360317
+    aliases:
+      - json-decode
+      - json-encode
+      - json-parsing
+      - jsonobject
+  - id: julia
+    name: Julia
+    category: language
+    tier: B
+    so_tag: julia
+    so_tag_count: 12636
+    aliases: []
+  - id: junit
+    name: JUnit
+    category: testing
+    tier: B
+    so_tag: junit
+    so_tag_count: 28001
+    aliases: []
+  - id: jupyter
+    name: Jupyter
+    category: data
+    tier: B
+    so_tag: jupyter-notebook
+    so_tag_count: 25068
+    aliases:
+      - ipython-notebook
+      - jupyter-notebook
+  - id: kafka
+    name: Apache Kafka
+    category: devops
+    tier: B
+    rank: 34
+    score: 0.0593
+    so_tag: apache-kafka
+    so_tag_count: 32934
+    aliases:
+      - apache-kafka
+  - id: knockout
+    name: Knockout.js
+    category: web
+    tier: B
+    so_tag: knockout.js
+    so_tag_count: 20272
+    aliases:
+      - knockout.js
+      - knockoutjs
+      - ko.observablearray
+  - id: kotlin
+    name: Kotlin
+    category: language
+    tier: B
+    rank: 38
+    score: 0.0459
+    so_tag: kotlin
+    so_tag_count: 95207
+    aliases: []
+  - id: kubernetes
+    name: Kubernetes
+    category: devops
+    tier: B
+    rank: 16
+    score: 0.132
+    so_tag: kubernetes
+    so_tag_count: 58293
+    aliases:
+      - k8s
+      - kubernetes-pod
+  - id: langchain
+    name: LangChain
+    category: ml
+    tier: B
+    so_tag: langchain
+    so_tag_count: 1648
+    aliases: []
+  - id: laravel
+    name: Laravel
+    category: web
+    tier: B
+    rank: 43
+    score: 0.0388
+    so_tag: laravel
+    so_tag_count: 211431
+    aliases: []
+  - id: linux
+    name: Linux
+    category: devops
+    tier: B
+    rank: 7
+    score: 0.2169
+    so_tag: linux
+    so_tag_count: 227480
+    aliases: []
+  - id: llvm
+    name: LLVM
+    category: systems
+    tier: B
+    so_tag: llvm
+    so_tag_count: 6492
+    aliases: []
+  - id: lodash
+    name: Lodash
+    category: web
+    tier: B
+    so_tag: lodash
+    so_tag_count: 6987
+    aliases: []
+  - id: logstash
+    name: Logstash
+    category: devops
+    tier: B
+    so_tag: logstash
+    so_tag_count: 8638
+    aliases: []
+  - id: lua
+    name: Lua
+    category: language
+    tier: B
+    so_tag: lua
+    so_tag_count: 22646
+    aliases: []
+  - id: machine-learning
+    name: Machine Learning
+    category: ml
+    tier: B
+    so_tag: machine-learning
+    so_tag_count: 55666
+    aliases: []
+  - id: material-ui
+    name: Material UI
+    category: web
+    tier: B
+    so_tag: material-ui
+    so_tag_count: 22630
+    aliases:
+      - mui
+  - id: matplotlib
+    name: Matplotlib
+    category: data
+    tier: B
+    so_tag: matplotlib
+    so_tag_count: 72022
+    aliases:
+      - plt
+      - pylab
+      - pyplot
+  - id: maven
+    name: Maven
+    category: tooling
+    tier: B
+    so_tag: maven
+    so_tag_count: 88646
+    aliases:
+      - mvn
+  - id: memcached
+    name: Memcached
+    category: database
+    tier: B
+    so_tag: memcached
+    so_tag_count: 5188
+    aliases:
+      - memcache
+  - id: micronaut
+    name: Micronaut
+    category: web
+    tier: B
+    so_tag: micronaut
+    so_tag_count: 1792
+    aliases: []
+  - id: minio
+    name: MinIO
+    category: cloud
+    tier: B
+    so_tag: minio
+    so_tag_count: 972
+    aliases: []
+  - id: mlflow
+    name: MLflow
+    category: ml
+    tier: B
+    rank: 70
+    score: 0.0024
+    so_tag: mlflow
+    so_tag_count: 781
+    aliases: []
+  - id: mocha
+    name: Mocha
+    category: testing
+    tier: B
+    so_tag: mocha.js
+    so_tag_count: 8506
+    aliases:
+      - mocha.js
+  - id: mockito
+    name: Mockito
+    category: testing
+    tier: B
+    so_tag: mockito
+    so_tag_count: 13746
+    aliases: []
+  - id: mpi
+    name: MPI
+    category: systems
+    tier: B
+    so_tag: mpi
+    so_tag_count: 7065
+    aliases: []
+  - id: mqtt
+    name: MQTT
+    category: systems
+    tier: B
+    so_tag: mqtt
+    so_tag_count: 6375
+    aliases: []
+  - id: neo4j
+    name: Neo4j
+    category: database
+    tier: B
+    so_tag: neo4j
+    so_tag_count: 22909
+    aliases:
+      - neo4j2.0
+  - id: nestjs
+    name: NestJS
+    category: web
+    tier: B
+    rank: 56
+    score: 0.0229
+    so_tag: nestjs
+    so_tag_count: 12509
+    aliases: []
+  - id: networking
+    name: Networking
+    category: fundamentals
+    tier: B
+    so_tag: sockets
+    so_tag_count: 66510
+    aliases:
+      - bsd-sockets
+      - network-programming
+      - socket
+      - socket-programming
+      - sockets
+  - id: nextjs
+    name: Next.js
+    category: web
+    tier: B
+    rank: 44
+    score: 0.0377
+    so_tag: next.js
+    so_tag_count: 40766
+    aliases:
+      - next.js
+  - id: nginx
+    name: NGINX
+    category: devops
+    tier: B
+    so_tag: nginx
+    so_tag_count: 55357
+    aliases: []
+  - id: nlp
+    name: NLP
+    category: ml
+    tier: B
+    so_tag: nlp
+    so_tag_count: 20499
+    aliases:
+      - computational-linguistics
+      - natural-language
+      - natural-language-process
+      - natural-language-processing
+      - text-analysis
+  - id: nodejs
+    name: Node.js
+    category: web
+    tier: B
+    rank: 10
+    score: 0.1861
+    so_tag: node.js
+    so_tag_count: 471985
+    aliases:
+      - io.js
+      - node.js
+  - id: npm
+    name: npm
+    category: tooling
+    tier: B
+    so_tag: npm
+    so_tag_count: 50038
+    aliases:
+      - npmjs
+  - id: numpy
+    name: NumPy
+    category: ml
+    tier: B
+    rank: 53
+    score: 0.0259
+    so_tag: numpy
+    so_tag_count: 113879
+    aliases: []
+  - id: nuxt
+    name: Nuxt.js
+    category: web
+    tier: B
+    so_tag: nuxt.js
+    so_tag_count: 12684
+    aliases:
+      - nuxt.js
+      - nuxtjs
+  - id: oauth
+    name: OAuth
+    category: security
+    tier: B
+    so_tag: oauth-2.0
+    so_tag_count: 24334
+    aliases:
+      - oauth-2.0
+      - oauth2
+  - id: ocaml
+    name: OCaml
+    category: language
+    tier: B
+    so_tag: ocaml
+    so_tag_count: 7606
+    aliases: []
+  - id: onnx
+    name: ONNX
+    category: ml
+    tier: B
+    so_tag: onnx
+    so_tag_count: 864
+    aliases: []
+  - id: oop
+    name: Object-Oriented Programming
+    category: fundamentals
+    tier: B
+    so_tag: oop
+    so_tag_count: 62192
+    aliases:
+      - object-oriented
+      - object-oriented-design
+      - oo
+      - oops
+  - id: openai-api
+    name: OpenAI API
+    category: ml
+    tier: B
+    so_tag: openai-api
+    so_tag_count: 2565
+    aliases:
+      - chatgpt
+      - openai
+  - id: openapi
+    name: OpenAPI
+    category: web
+    tier: B
+    so_tag: swagger
+    so_tag_count: 12348
+    aliases:
+      - swagger
+  - id: opencv
+    name: OpenCV
+    category: ml
+    tier: B
+    so_tag: opencv
+    so_tag_count: 73375
+    aliases:
+      - cv2
+      - opencv-contrib
+      - opencv-python
+  - id: opengl
+    name: OpenGL
+    category: systems
+    tier: B
+    so_tag: opengl
+    so_tag_count: 38082
+    aliases: []
+  - id: openmp
+    name: OpenMP
+    category: systems
+    tier: B
+    so_tag: openmp
+    so_tag_count: 6585
+    aliases:
+      - omp
+  - id: opentelemetry
+    name: OpenTelemetry
+    category: devops
+    tier: B
+    so_tag: open-telemetry
+    so_tag_count: 1148
+    aliases:
+      - open-telemetry
+  - id: pandas
+    name: Pandas
+    category: ml
+    tier: B
+    rank: 49
+    score: 0.0291
+    so_tag: pandas
+    so_tag_count: 286691
+    aliases: []
+  - id: php
+    name: PHP
+    category: language
+    tier: B
+    rank: 21
+    score: 0.1121
+    so_tag: php
+    so_tag_count: 1464496
+    aliases:
+      - php-cgi
+      - php-cli
+      - php-errors
+      - php-fpm
+      - php-frameworks
+      - php-include
+      - php-mail
+      - php-oop
+      - php.ini
+      - php5
+      - phtml
+  - id: playwright
+    name: Playwright
+    category: testing
+    tier: B
+    so_tag: playwright
+    so_tag_count: 2935
+    aliases: []
+  - id: podman
+    name: Podman
+    category: devops
+    tier: B
+    rank: 69
+    score: 0.0038
+    so_tag: podman
+    so_tag_count: 805
+    aliases: []
+  - id: polars
+    name: Polars
+    category: data
+    tier: B
+    so_tag: python-polars
+    so_tag_count: 1863
+    aliases:
+      - python-polars
+  - id: postgresql
+    name: PostgreSQL
+    category: database
+    tier: B
+    rank: 12
+    score: 0.1835
+    so_tag: postgresql
+    so_tag_count: 175950
+    aliases:
+      - pgsql
+      - postgres
+  - id: powerbi
+    name: Power BI
+    category: data
+    tier: B
+    so_tag: powerbi
+    so_tag_count: 19978
+    aliases: []
+  - id: powershell
+    name: PowerShell
+    category: language
+    tier: B
+    so_tag: powershell
+    so_tag_count: 117127
+    aliases: []
+  - id: prettier
+    name: Prettier
+    category: tooling
+    tier: B
+    so_tag: prettier
+    so_tag_count: 1682
+    aliases: []
+  - id: prometheus
+    name: Prometheus
+    category: devops
+    tier: B
+    rank: 45
+    score: 0.0343
+    so_tag: prometheus
+    so_tag_count: 6930
+    aliases: []
+  - id: pytest
+    name: pytest
+    category: testing
+    tier: B
+    so_tag: pytest
+    so_tag_count: 10275
+    aliases: []
+  - id: python
+    name: Python
+    category: language
+    tier: B
+    rank: 6
+    score: 0.2419
+    so_tag: python
+    so_tag_count: 2192438
+    aliases:
+      - py
+      - python-interpreter
+      - python-shell
+      - pythonic
+  - id: pytorch
+    name: PyTorch
+    category: ml
+    tier: B
+    rank: 63
+    score: 0.0146
+    so_tag: pytorch
+    so_tag_count: 23819
+    aliases: []
+  - id: quarkus
+    name: Quarkus
+    category: web
+    tier: B
+    so_tag: quarkus
+    so_tag_count: 4458
+    aliases: []
+  - id: r-lang
+    name: R
+    category: language
+    tier: B
+    so_tag: r
+    so_tag_count: 505710
+    aliases:
+      - r
+      - rstats
+  - id: rabbitmq
+    name: RabbitMQ
+    category: devops
+    tier: B
+    rank: 36
+    score: 0.0512
+    so_tag: rabbitmq
+    so_tag_count: 14429
+    aliases: []
+  - id: ray
+    name: Ray
+    category: ml
+    tier: B
+    so_tag: ray
+    so_tag_count: 760
+    aliases: []
+  - id: react
+    name: React
+    category: web
+    tier: B
+    rank: 9
+    score: 0.2025
+    so_tag: reactjs
+    so_tag_count: 476740
+    aliases:
+      - react-component
+      - react-jsx
+      - react.js
+      - reactjs
+  - id: react-native
+    name: React Native
+    category: mobile
+    tier: B
+    rank: 40
+    score: 0.0443
+    so_tag: react-native
+    so_tag_count: 136998
+    aliases:
+      - react-native-android
+      - react-native-ios
+      - react-native-web
+  - id: react-router
+    name: React Router
+    category: web
+    tier: B
+    so_tag: react-router
+    so_tag_count: 20481
+    aliases: []
+  - id: redis
+    name: Redis
+    category: database
+    tier: B
+    rank: 24
+    score: 0.0935
+    so_tag: redis
+    so_tag_count: 25476
+    aliases: []
+  - id: redux-toolkit
+    name: Redux Toolkit
+    category: web
+    tier: B
+    so_tag: redux
+    so_tag_count: 35488
+    aliases:
+      - redux
+  - id: regex
+    name: Regex
+    category: fundamentals
+    tier: B
+    so_tag: regex
+    so_tag_count: 260271
+    aliases:
+      - regexp
+      - regular-expression
+      - regular-expressions
+      - regularexpression
+  - id: ruby
+    name: Ruby
+    category: language
+    tier: B
+    rank: 41
+    score: 0.0426
+    so_tag: ruby
+    so_tag_count: 229039
+    aliases: []
+  - id: ruby-on-rails
+    name: Ruby on Rails
+    category: web
+    tier: B
+    rank: 52
+    score: 0.027
+    so_tag: ruby-on-rails
+    so_tag_count: 338049
+    aliases:
+      - rails
+      - ror
+  - id: rust
+    name: Rust
+    category: language
+    tier: B
+    rank: 59
+    score: 0.0189
+    so_tag: rust
+    so_tag_count: 41064
+    aliases: []
+  - id: rxjs
+    name: RxJS
+    category: web
+    tier: B
+    so_tag: rxjs
+    so_tag_count: 20900
+    aliases: []
+  - id: sass
+    name: Sass
+    category: web
+    tier: B
+    so_tag: sass
+    so_tag_count: 27568
+    aliases:
+      - scss
+  - id: scala
+    name: Scala
+    category: language
+    tier: B
+    rank: 57
+    score: 0.022
+    so_tag: scala
+    so_tag_count: 112386
+    aliases: []
+  - id: scikit-learn
+    name: scikit-learn
+    category: ml
+    tier: B
+    rank: 61
+    score: 0.0158
+    so_tag: scikit-learn
+    so_tag_count: 28193
+    aliases:
+      - sklearn
+  - id: scipy
+    name: SciPy
+    category: data
+    tier: B
+    so_tag: scipy
+    so_tag_count: 21447
+    aliases: []
+  - id: selenium
+    name: Selenium
+    category: testing
+    tier: B
+    so_tag: selenium
+    so_tag_count: 100608
+    aliases:
+      - selenium-webdriver
+  - id: solidity
+    name: Solidity
+    category: blockchain
+    tier: B
+    so_tag: solidity
+    so_tag_count: 6662
+    aliases: []
+  - id: spark
+    name: Apache Spark
+    category: ml
+    tier: B
+    rank: 54
+    score: 0.0249
+    so_tag: apache-spark
+    so_tag_count: 82162
+    aliases:
+      - apache-spark
+      - spark-cluster-framework
+  - id: spring
+    name: Spring
+    category: web
+    tier: B
+    rank: 29
+    score: 0.0761
+    so_tag: spring
+    so_tag_count: 211091
+    aliases:
+      - spring-config
+      - spring-framework
+      - spring-java-config
+  - id: spring-webflux
+    name: Spring WebFlux
+    category: web
+    tier: B
+    so_tag: spring-webflux
+    so_tag_count: 6286
+    aliases:
+      - spring-reactive
+      - spring-reactor
+      - webflux
+  - id: sql
+    name: SQL
+    category: language
+    tier: B
+    rank: 3
+    score: 0.3053
+    so_tag: sql
+    so_tag_count: 670860
+    aliases:
+      - sql-query
+      - sql-select
+      - sql-syntax
+      - sqlselect
+  - id: sql-server
+    name: SQL Server
+    category: database
+    tier: B
+    rank: 22
+    score: 0.1101
+    so_tag: sql-server
+    so_tag_count: 334576
+    aliases:
+      - ms-sql-server
+      - mssql
+      - sql-srever
+  - id: sqlalchemy
+    name: SQLAlchemy
+    category: database
+    tier: B
+    so_tag: sqlalchemy
+    so_tag_count: 23495
+    aliases: []
+  - id: storybook
+    name: Storybook
+    category: tooling
+    tier: B
+    so_tag: storybook
+    so_tag_count: 2177
+    aliases: []
+  - id: svelte
+    name: Svelte
+    category: web
+    tier: B
+    rank: 67
+    score: 0.0062
+    so_tag: svelte
+    so_tag_count: 5858
+    aliases: []
+  - id: svg
+    name: SVG
+    category: web
+    tier: B
+    so_tag: svg
+    so_tag_count: 43977
+    aliases:
+      - svg-path
+  - id: swift
+    name: Swift
+    category: language
+    tier: B
+    rank: 46
+    score: 0.0341
+    so_tag: swift
+    so_tag_count: 333440
+    aliases:
+      - swift-language
+      - swift1.2
+  - id: symfony
+    name: Symfony
+    category: web
+    tier: B
+    so_tag: symfony
+    so_tag_count: 74016
+    aliases: []
+  - id: system-design
+    name: System Design
+    category: fundamentals
+    tier: B
+    so_tag: system-design
+    so_tag_count: 628
+    aliases: []
+  - id: tensorflow
+    name: TensorFlow
+    category: ml
+    tier: B
+    rank: 58
+    score: 0.0204
+    so_tag: tensorflow
+    so_tag_count: 82747
+    aliases:
+      - tensorflow-gpu
+  - id: terraform-aws
+    name: "Terraform (AWS)"
+    category: devops
+    tier: B
+    so_tag: terraform-provider-aws
+    so_tag_count: 4134
+    aliases:
+      - terraform-provider-aws
+  - id: terraform-iac
+    name: Terraform / IaC
+    category: devops
+    tier: B
+    rank: 32
+    score: 0.0669
+    so_tag: terraform
+    so_tag_count: 19313
+    aliases:
+      - terraform
+  - id: threejs
+    name: Three.js
+    category: web
+    tier: B
+    so_tag: three.js
+    so_tag_count: 21094
+    aliases:
+      - three.js
+  - id: tkinter
+    name: Tkinter
+    category: desktop
+    tier: B
+    so_tag: tkinter
+    so_tag_count: 52094
+    aliases: []
+  - id: tomcat
+    name: Tomcat
+    category: devops
+    tier: B
+    so_tag: tomcat
+    so_tag_count: 43158
+    aliases:
+      - apache-tomcat
+  - id: traefik
+    name: Traefik
+    category: devops
+    tier: B
+    so_tag: traefik
+    so_tag_count: 2273
+    aliases: []
+  - id: trino
+    name: Trino
+    category: data
+    tier: B
+    so_tag: trino
+    so_tag_count: 781
+    aliases: []
+  - id: typescript
+    name: TypeScript
+    category: language
+    tier: B
+    rank: 11
+    score: 0.1856
+    so_tag: typescript
+    so_tag_count: 229829
+    aliases: []
+  - id: unit-testing
+    name: Unit Testing
+    category: testing
+    tier: B
+    so_tag: unit-testing
+    so_tag_count: 85406
+    aliases:
+      - unit-test
+      - unit-tests
+      - unittest
+  - id: vb-net
+    name: VB.NET
+    category: language
+    tier: B
+    so_tag: vb.net
+    so_tag_count: 140267
+    aliases:
+      - vb
+      - vb.net
+  - id: vertx
+    name: Vert.x
+    category: web
+    tier: B
+    so_tag: vert.x
+    so_tag_count: 2656
+    aliases:
+      - vert.x
+      - vertx3
+  - id: vim
+    name: Vim
+    category: tooling
+    tier: B
+    so_tag: vim
+    so_tag_count: 28129
+    aliases:
+      - gvim
+      - viml
+      - vimrc
+      - vimscript
+  - id: vite
+    name: Vite
+    category: web
+    tier: B
+    rank: 65
+    score: 0.0088
+    so_tag: vite
+    so_tag_count: 6184
+    aliases:
+      - vitejs
+  - id: vue
+    name: Vue.js
+    category: web
+    tier: B
+    rank: 28
+    score: 0.0795
+    so_tag: vue.js
+    so_tag_count: 107354
+    aliases:
+      - vue.js
+      - vuejs
+  - id: web-security
+    name: Web Security
+    category: security
+    tier: B
+    aliases: []
+  - id: webassembly
+    name: WebAssembly
+    category: systems
+    tier: B
+    so_tag: webassembly
+    so_tag_count: 2947
+    aliases:
+      - wasm
+  - id: webpack
+    name: Webpack
+    category: web
+    tier: B
+    rank: 31
+    score: 0.068
+    so_tag: webpack
+    so_tag_count: 42676
+    aliases: []
+  - id: webrtc
+    name: WebRTC
+    category: web
+    tier: B
+    so_tag: webrtc
+    so_tag_count: 9107
+    aliases: []
+  - id: websocket
+    name: WebSocket
+    category: web
+    tier: B
+    so_tag: websocket
+    so_tag_count: 28389
+    aliases:
+      - websockets
+  - id: wireshark
+    name: Wireshark
+    category: systems
+    tier: B
+    so_tag: wireshark
+    so_tag_count: 3042
+    aliases: []
+  - id: wordpress
+    name: WordPress
+    category: web
+    tier: B
+    so_tag: wordpress
+    so_tag_count: 192307
+    aliases:
+      - wordpress-admin
+      - wordpress-loop
+      - wordpress-plugin
+      - wordpress-plugin-dev
+      - wordpress-theme-customize
+      - wp-query
+      - wpdb
+  - id: wpf
+    name: WPF
+    category: desktop
+    tier: B
+    so_tag: wpf
+    so_tag_count: 169636
+    aliases: []
+  - id: xgboost
+    name: XGBoost
+    category: ml
+    tier: B
+    so_tag: xgboost
+    so_tag_count: 2825
+    aliases: []
+  - id: xml
+    name: XML
+    category: fundamentals
+    tier: B
+    so_tag: xml
+    so_tag_count: 214682
+    aliases: []

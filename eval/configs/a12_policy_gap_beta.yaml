@@ -1,0 +1,15 @@
+ablation_id: A12
+suite: policy
+split: dev
+seed: 42
+params:
+  policy_mode: gap_beta
+  use_confidence: false
+  personalized_retrieval: true
+  beta_alpha: 1.0
+  beta_beta: 1.0
+  max_turns: 12
+  gap_threshold: 0.5
+  converge_eps: 0.15
+adapters:
+  simulator: latent_theta_persona

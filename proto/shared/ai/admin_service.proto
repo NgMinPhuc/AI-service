@@ -1,0 +1,138 @@
+syntax = "proto3";
+
+package ai;
+
+import "ai/session_state.proto";
+import "common/common.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/NgMinPhuc/Interview-proto/gen/go/ai;aipb";
+option java_multiple_files = true;
+option java_package = "com.ngminphuc.interview.proto.ai";
+
+// AdminService is the ONLY AI-service gRPC API exposed via Traefik.
+// All RPCs require a valid JWT with the ADMIN role.
+service AdminService {
+  // IngestDocuments chunks, tags, embeds, and indexes knowledge-base documents.
+  rpc IngestDocuments(IngestDocumentsRequest) returns (IngestDocumentsResponse);
+
+  // BuildCardBank starts or resumes the offline corrective-RAG card-bank build workflow.
+  rpc BuildCardBank(BuildCardBankRequest) returns (BuildCardBankResponse);
+
+  // ListCards lists cards in the card bank with pagination and optional filters.
+  rpc ListCards(ListCardsRequest) returns (ListCardsResponse);
+
+  // RejectCard soft-deletes a card so it is excluded from future sessions.
+  rpc RejectCard(RejectCardRequest) returns (RejectCardResponse);
+
+  // GetBuildJob returns progress and cost metrics for an ingestion or card-build job.
+  rpc GetBuildJob(GetBuildJobRequest) returns (GetBuildJobResponse);
+}
+
+enum BuildJobStatus {
+  BUILD_JOB_STATUS_UNSPECIFIED = 0;
+  BUILD_JOB_STATUS_QUEUED = 1;
+  BUILD_JOB_STATUS_RUNNING = 2;
+  BUILD_JOB_STATUS_COMPLETED = 3;
+  BUILD_JOB_STATUS_FAILED = 4;
+}
+
+enum BuildJobType {
+  BUILD_JOB_TYPE_UNSPECIFIED = 0;
+  BUILD_JOB_TYPE_INGEST = 1;
+  BUILD_JOB_TYPE_CARD_BANK = 2;
+}
+
+message DocumentInput {
+  string document_id = 1;
+  string title = 2;
+  string content_markdown = 3;
+  string source_url = 4;
+  string license = 5;
+  string attribution = 6;
+  repeated string hint_skill_ids = 7;
+}
+
+message IngestDocumentsRequest {
+  repeated DocumentInput documents = 1;
+  bool overwrite_existing = 2;
+}
+
+message IngestDocumentsResponse {
+  string job_id = 1;
+  BuildJobStatus status = 2;
+  uint32 documents_accepted = 3;
+}
+
+message BuildCardBankRequest {
+  repeated string skill_ids = 1;
+  uint32 target_main_cards_per_skill = 2;
+  string resume_job_id = 3;
+}
+
+message BuildCardBankResponse {
+  string job_id = 1;
+  BuildJobStatus status = 2;
+}
+
+message AdminNugget {
+  string nugget_id = 1;
+  string text = 2;
+  common.NuggetImportance importance = 3;
+  repeated string chunk_ids = 4;
+  bool verified = 5;
+}
+
+message AdminCard {
+  string card_id = 1;
+  repeated string skill_ids = 2;
+  CardKind kind = 3;
+  string question_text = 4;
+  uint32 difficulty = 5;
+  string parent_card_id = 6;
+  repeated AdminNugget nuggets = 7;
+  bool rejected = 8;
+  google.protobuf.Timestamp rejected_at = 9;
+  google.protobuf.Timestamp created_at = 10;
+}
+
+message ListCardsRequest {
+  common.PageRequest page = 1;
+  string skill_id = 2;
+  CardKind kind = 3;
+  bool include_rejected = 4;
+}
+
+message ListCardsResponse {
+  repeated AdminCard cards = 1;
+  common.PageResponse page = 2;
+}
+
+message RejectCardRequest {
+  string card_id = 1;
+  string reason = 2;
+}
+
+message RejectCardResponse {
+  string card_id = 1;
+  google.protobuf.Timestamp rejected_at = 2;
+}
+
+message GetBuildJobRequest {
+  string job_id = 1;
+}
+
+message GetBuildJobResponse {
+  string job_id = 1;
+  BuildJobType job_type = 2;
+  BuildJobStatus status = 3;
+  uint32 total_items = 4;
+  uint32 processed_items = 5;
+  uint32 failed_items = 6;
+  uint32 cards_created = 7;
+  uint32 cards_verified = 8;
+  double estimated_cost_usd = 9;
+  string error_message = 10;
+  google.protobuf.Timestamp started_at = 11;
+  google.protobuf.Timestamp finished_at = 12;
+}
