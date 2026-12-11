@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class RerankProvider(StrEnum):
+    """Reranker backend selection."""
+
+    BEDROCK = "bedrock"
+    LOCAL = "local"
+    FAKE = "fake"
 
 
 class Settings(BaseSettings):
@@ -44,6 +53,14 @@ class Settings(BaseSettings):
     )
     l3_model_id: str = Field(default="apac.amazon.nova-pro-v1:0", alias="L3_MODEL_ID")
     rerank_model_id: str = Field(default="amazon.rerank-v1:0", alias="RERANK_MODEL_ID")
+    rerank_provider: RerankProvider = Field(
+        default=RerankProvider.BEDROCK,
+        alias="RERANK_PROVIDER",
+    )
+    rerank_model_path: str = Field(
+        default="/models/bge-reranker-v2-m3",
+        alias="RERANK_MODEL_PATH",
+    )
 
     # AWS Bedrock Guardrails (G1 input guard)
     bedrock_guardrail_id: str = Field(default="", alias="BEDROCK_GUARDRAIL_ID")
@@ -94,6 +111,13 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
 
     @property
+    def effective_rerank_provider(self) -> RerankProvider:
+        """Resolve reranker provider with backward-compatible RERANK_FAKE override."""
+        if self.rerank_fake:
+            return RerankProvider.FAKE
+        return self.rerank_provider
+
+    @property
     def is_dev(self) -> bool:
         return self.app_env.strip().lower() == "dev"
 
@@ -108,9 +132,7 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _validate_bedrock_region_and_profiles(self) -> Settings:
         if self.aws_region.strip() != "ap-northeast-1":
-            raise ValueError(
-                f"AWS_REGION must be 'ap-northeast-1', got {self.aws_region!r}"
-            )
+            raise ValueError(f"AWS_REGION must be 'ap-northeast-1', got {self.aws_region!r}")
         for field_name, model_id in (
             ("CLAUDE_FAST_MODEL_ID", self.claude_fast_model_id),
             ("L3_MODEL_ID", self.l3_model_id),
@@ -133,6 +155,7 @@ class Settings(BaseSettings):
                     ("LLM_FAKE", self.llm_fake),
                     ("VERIFIER_FAKE", self.verifier_fake),
                     ("RERANK_FAKE", self.rerank_fake),
+                    ("RERANK_PROVIDER=fake", self.rerank_provider == RerankProvider.FAKE),
                     ("GUARD_FAKE", self.guard_fake),
                 )
                 if enabled

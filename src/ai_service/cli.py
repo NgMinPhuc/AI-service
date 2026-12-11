@@ -191,7 +191,6 @@ async def _run_build_cards_live(
     from ai_service.domain.models import CardKind
     from ai_service.domain.ports import Embedder, LLMClient, Reranker, VerifierClient
     from ai_service.infrastructure.bedrock.claude import BedrockClaudeClient
-    from ai_service.infrastructure.bedrock.reranker import CohereReranker
     from ai_service.infrastructure.bedrock.verifier import BedrockVerifierClient
     from ai_service.infrastructure.cost.tracker import CostTracker
     from ai_service.infrastructure.embedding.qwen3_embedder import (
@@ -200,13 +199,13 @@ async def _run_build_cards_live(
     from ai_service.infrastructure.embedding.qwen3_embedder import Qwen3CpuEmbedder
     from ai_service.infrastructure.fakes.models import (
         FakeLLMClient,
-        FakeReranker,
         FakeVerifierClient,
     )
     from ai_service.infrastructure.postgres.card_bank import PostgresCardBank
     from ai_service.infrastructure.postgres.job_repo import PostgresJobRepository
     from ai_service.infrastructure.postgres.kb_repo import PostgresKbRepository
     from ai_service.infrastructure.postgres.trace_repo import PostgresTraceRepository
+    from ai_service.infrastructure.rerank import build_reranker
     from ai_service.infrastructure.retrieval.hybrid_retriever import HybridRetriever
 
     pool: AsyncConnectionPool[Any] = AsyncConnectionPool(
@@ -236,15 +235,7 @@ async def _run_build_cards_live(
         embedder_port: Embedder = embedder
         retriever = HybridRetriever(pool=pool, embedder=embedder)
 
-        reranker: Reranker
-        if settings.rerank_fake:
-            reranker = FakeReranker()
-        else:
-            reranker = CohereReranker(
-                region_name=settings.aws_region,
-                model_id=settings.rerank_model_id,
-                cost_tracker=cost_tracker,
-            )
+        reranker: Reranker = build_reranker(settings, cost_tracker=cost_tracker)
 
         llm_client: LLMClient
         if settings.llm_fake:
@@ -414,7 +405,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.dry_run:
             print(json.dumps(summary, indent=2))
             return 0
-        is_fake_mode = settings.llm_fake and settings.verifier_fake and settings.rerank_fake
+        is_fake_mode = (
+            settings.llm_fake
+            and settings.verifier_fake
+            and settings.effective_rerank_provider == "fake"
+        )
         if not args.confirm_cost and not is_fake_mode:
             print(
                 json.dumps(
