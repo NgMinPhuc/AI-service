@@ -124,6 +124,12 @@ def _build_parser() -> argparse.ArgumentParser:
     build_cmd.add_argument("--split", type=str, default=None)
     build_cmd.add_argument("--tier", type=int, default=None)
     build_cmd.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="Max concurrent targets to process in build-cards (default: 1).",
+    )
+    build_cmd.add_argument(
         "--dry-run",
         action="store_true",
         help="Print resolved skill list and config without invoking paid Bedrock APIs.",
@@ -187,6 +193,7 @@ async def _run_build_cards_live(
     target_tier: int,
     target_split: str | None,
     predictions_path: Path | None = None,
+    concurrency: int = 1,
 ) -> dict[str, object]:
     """Build real dependencies from Settings and execute CardBuildRunner."""
     from psycopg_pool import AsyncConnectionPool
@@ -313,6 +320,7 @@ async def _run_build_cards_live(
             max_budget_usd=max_budget_usd,
             cards_per_skill=cards_per_skill,
             predictions_path=predictions_path,
+            concurrency=concurrency,
         )
         payload = asdict(report)
         payload["status"] = report.status.value
@@ -454,6 +462,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 target_tier=tier,
                 target_split=split,
                 predictions_path=run_ctx.predictions_path,
+                concurrency=max(1, args.concurrency),
             )
         )
         run_ctx.write_metrics(report_payload)
