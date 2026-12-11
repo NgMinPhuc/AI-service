@@ -905,55 +905,59 @@ async def test_retrieve_skips_when_fewer_than_two_chunks() -> None:
 
 
 @pytest.mark.asyncio
-async def test_evidence_quote_substring_filter_drops_ungrounded_nuggets() -> None:
+async def test_evidence_quote_fuzzy_markdown_and_unmatched_keeps_nugget() -> None:
     c1 = _make_chunk(
         "c1",
-        "PostgreSQL MVCC   allows   readers to never block writers. "
-        "VACUUM reclaims dead tuples from tables.",
+        "| Setting | Value |\n"
+        "| --- | --- |\n"
+        "| Default Value | Specified in the configuration. |\n"
+        "Use **`blocksize`** (Type: `long`) for HDFS blocks.",
     )
     c2 = _make_chunk("c2", "WAL records changes before data pages are flushed to disk.")
     draft = {
-        "question_text": "Explain PostgreSQL MVCC and WAL.",
+        "question_text": "Explain configuration and WAL.",
         "difficulty": 3,
         "nuggets": [
             {
-                "text": "Readers do not block writers under MVCC.",
+                "text": "Default value comes from configuration.",
                 "importance": "core",
                 "chunk_ids": ["c1"],
-                # Different case + collapsed whitespace -> must pass
-                "evidence_quote": "postgresql mvcc allows readers to never block writers.",
+                # Markdown table row quote without pipes
+                "evidence_quote": "Default Value: Specified in the configuration.",
                 "probe_question": "Why?",
                 "diagnose_question": "How?",
             },
             {
-                "text": "VACUUM cleans dead tuples.",
+                "text": "blocksize is a long type.",
                 "importance": "core",
                 "chunk_ids": ["c1"],
-                "evidence_quote": "VACUUM reclaims dead tuples from tables.",
+                # Bold/backtick/parens stripped
+                "evidence_quote": "Use blocksize Type: long for HDFS blocks.",
                 "probe_question": "Why?",
                 "diagnose_question": "How?",
             },
             {
                 "text": "WAL writes ahead of data pages.",
                 "importance": "core",
-                "chunk_ids": ["c2"],
+                # Cited c1, but quote is actually in c2 -> must match c2 and add c2 to chunk_ids
+                "chunk_ids": ["c1"],
                 "evidence_quote": "WAL records changes before data pages are flushed to disk.",
                 "probe_question": "Why?",
                 "diagnose_question": "How?",
             },
             {
-                "text": "Hallucinated nugget with fake quote.",
+                "text": "Unmatched quote nugget stays for verifier with empty quote.",
                 "importance": "detail",
                 "chunk_ids": ["c1"],
-                "evidence_quote": "This sentence does not exist in c1.",
+                "evidence_quote": "This sentence does not exist anywhere.",
                 "probe_question": "Why?",
                 "diagnose_question": "How?",
             },
             {
-                "text": "Missing quote nugget.",
+                "text": "No valid chunk_ids nugget is dropped.",
                 "importance": "detail",
-                "chunk_ids": ["c2"],
-                "evidence_quote": "",
+                "chunk_ids": ["c_invalid"],
+                "evidence_quote": "Nonexistent quote.",
                 "probe_question": "Why?",
                 "diagnose_question": "How?",
             },
@@ -972,10 +976,16 @@ async def test_evidence_quote_substring_filter_drops_ungrounded_nuggets() -> Non
     result = await graph.ainvoke({"skill_id": "postgres", "heading_path": "Postgres > MVCC"})
 
     assert result["status"] == "stored"
-    # Only the 3 nuggets with valid verbatim quotes survive to verify & store
-    assert len(result["draft_nuggets"]) == 3
-    assert len(result["verified_nuggets"]) == 3
-    assert len(result["raw_metadata"]["evidence_quotes"]) == 3
+    # 4 nuggets survive (the 5th had no valid chunk_ids and no quote match)
+    assert len(result["draft_nuggets"]) == 4
+    assert result["draft_nuggets"][0]["evidence_quote"] == (
+        "Default Value: Specified in the configuration."
+    )
+    assert result["draft_nuggets"][1]["evidence_quote"] == (
+        "Use blocksize Type: long for HDFS blocks."
+    )
+    assert "c2" in result["draft_nuggets"][2]["chunk_ids"]
+    assert result["draft_nuggets"][3]["evidence_quote"] == ""
 
 
 @pytest.mark.asyncio

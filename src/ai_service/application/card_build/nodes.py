@@ -77,6 +77,9 @@ _STOPWORDS = frozenset(
     }
 )
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{3,}")
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:\-|]+\|?\s*$", re.MULTILINE)
+_MD_SYNTAX_RE = re.compile(r"[|*`#>_~\[\]()]")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 
 @dataclass(frozen=True)
@@ -321,7 +324,24 @@ async def node_retrieve(state: CardBuildState, deps: CardBuildDeps) -> CardBuild
 
 
 def _normalize_for_quote_match(text: str) -> str:
-    return " ".join(text.lower().split())
+    cleaned = _MD_TABLE_SEP_RE.sub(" ", text.lower())
+    cleaned = _MD_SYNTAX_RE.sub(" ", cleaned)
+    cleaned = _NON_ALNUM_RE.sub(" ", cleaned)
+    return cleaned.strip()
+
+
+def _quote_matches_chunk(norm_quote: str, chunk_text: str) -> bool:
+    if not norm_quote:
+        return False
+    norm_chunk = _normalize_for_quote_match(chunk_text)
+    if norm_quote in norm_chunk:
+        return True
+    quote_tokens = [tok for tok in norm_quote.split() if len(tok) >= 2]
+    if not quote_tokens:
+        return False
+    chunk_token_set = {tok for tok in norm_chunk.split() if len(tok) >= 2}
+    matched = sum(1 for tok in quote_tokens if tok in chunk_token_set)
+    return (matched / len(quote_tokens)) >= 0.80
 
 
 def is_valid_evidence_quote(
@@ -329,15 +349,33 @@ def is_valid_evidence_quote(
     chunk_ids: Sequence[str],
     chunk_map: Mapping[str, str],
 ) -> bool:
-    """Code check: evidence_quote must be a non-empty normalized substring of a cited chunk."""
+    """Check if evidence_quote matches any cited chunk (normalized substring or >=80% tokens)."""
     norm_quote = _normalize_for_quote_match(evidence_quote)
     if not norm_quote:
         return False
     return any(
-        norm_quote in _normalize_for_quote_match(chunk_map[cid])
+        _quote_matches_chunk(norm_quote, chunk_map[cid])
         for cid in chunk_ids
         if cid in chunk_map
     )
+
+
+def _find_matching_chunk_id(
+    evidence_quote: str,
+    chunk_ids: Sequence[str],
+    chunk_map: Mapping[str, str],
+) -> str | None:
+    norm_quote = _normalize_for_quote_match(evidence_quote)
+    if not norm_quote:
+        return None
+    for cid in chunk_ids:
+        if cid in chunk_map and _quote_matches_chunk(norm_quote, chunk_map[cid]):
+            return cid
+    cited_set = set(chunk_ids)
+    for cid, text in chunk_map.items():
+        if cid not in cited_set and _quote_matches_chunk(norm_quote, text):
+            return cid
+    return None
 
 
 def _parse_draft_payload(
@@ -375,9 +413,14 @@ def _parse_draft_payload(
                 if str(cid) in allowed_chunk_ids
             ]
             evidence_quote = str(item.get("evidence_quote", "")).strip()
-            if chunk_map is not None and not is_valid_evidence_quote(
-                evidence_quote, chunk_ids, chunk_map
-            ):
+            if chunk_map is not None:
+                matched_cid = _find_matching_chunk_id(evidence_quote, chunk_ids, chunk_map)
+                if matched_cid is not None:
+                    if matched_cid not in chunk_ids:
+                        chunk_ids.append(matched_cid)
+                else:
+                    evidence_quote = ""
+            if not chunk_ids:
                 continue
             probe_q = str(item.get("probe_question", "")).strip()
             diagnose_q = str(item.get("diagnose_question", "")).strip()
