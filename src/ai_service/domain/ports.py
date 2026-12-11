@@ -160,6 +160,8 @@ class JobRepository(Protocol):
 
     async def list_items(self, job_id: str) -> list[BuildJobItem]: ...
 
+    async def list_all_target_keys(self) -> set[str]: ...
+
 
 class TraceRepository(Protocol):
     """Repository for non-PII turn traces and daily LLM cost accounting."""
