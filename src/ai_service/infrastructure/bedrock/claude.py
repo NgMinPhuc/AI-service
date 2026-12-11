@@ -205,6 +205,7 @@ class BedrockClaudeClient:
         cost_tracker: CostTracker | None = None,
         boto_client: Any | None = None,
         max_attempts: int = 3,
+        max_delay_seconds: float = 4.0,
     ) -> None:
         self._region_name = region_name
         self._l1_model_id = l1_model_id
@@ -212,6 +213,7 @@ class BedrockClaudeClient:
         self._pricing = pricing
         self._cost_tracker = cost_tracker
         self._max_attempts = max_attempts
+        self._max_delay_seconds = max_delay_seconds
         self._client = boto_client or boto3.client("bedrock-runtime", region_name=region_name)
 
     async def generate_json(
@@ -332,6 +334,7 @@ class BedrockClaudeClient:
                 model_id=model_id,
                 deadline=deadline,
                 max_attempts=self._max_attempts,
+                max_delay_seconds=self._max_delay_seconds,
             )
             latency_ms = int((time.monotonic() - started) * 1000)
             llm_calls += 1
@@ -681,6 +684,7 @@ class BedrockClaudeClient:
             model_id=model_id,
             deadline=deadline,
             max_attempts=self._max_attempts,
+            max_delay_seconds=self._max_delay_seconds,
         )
         latency_ms = int((time.monotonic() - started) * 1000)
 

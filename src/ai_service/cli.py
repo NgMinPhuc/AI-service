@@ -18,6 +18,11 @@ from ai_service.infrastructure.config import Settings
 from ai_service.infrastructure.embedding.parity import verify_kaggle_parity
 from ai_service.infrastructure.postgres.kb_loader import load_kb_to_postgres
 
+# Offline card build is not latency-bound, but new accounts get low, non-adjustable
+# Bedrock RPM (Nova Pro 25, Haiku 10). Back off longer on throttling instead of failing items.
+OFFLINE_BEDROCK_MAX_ATTEMPTS = 8
+OFFLINE_BEDROCK_MAX_DELAY_SECONDS = 30.0
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -246,6 +251,8 @@ async def _run_build_cards_live(
                 l1_model_id=settings.l1_model_id,
                 l2_model_id=settings.l2_model_id,
                 cost_tracker=cost_tracker,
+                max_attempts=OFFLINE_BEDROCK_MAX_ATTEMPTS,
+                max_delay_seconds=OFFLINE_BEDROCK_MAX_DELAY_SECONDS,
             )
 
         verifier: VerifierClient
@@ -256,6 +263,8 @@ async def _run_build_cards_live(
                 region_name=settings.aws_region,
                 model_id=settings.l3_model_id,
                 cost_tracker=cost_tracker,
+                max_attempts=OFFLINE_BEDROCK_MAX_ATTEMPTS,
+                max_delay_seconds=OFFLINE_BEDROCK_MAX_DELAY_SECONDS,
             )
 
         deps = CardBuildDeps(
