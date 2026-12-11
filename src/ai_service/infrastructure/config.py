@@ -50,13 +50,16 @@ class Settings(BaseSettings):
         alias="MIGRATIONS_DIR",
     )
 
-    # AWS Bedrock models (L1/L2 unified Haiku, L3 Nova Pro verifier, Amazon Rerank, Guardrails)
+    # AWS Bedrock models (L1/L2 unified Haiku, L3 gpt-oss-120b verifier, Rerank, Guardrails)
     aws_region: str = Field(default="ap-northeast-1", alias="AWS_REGION")
     claude_fast_model_id: str = Field(
         default="global.anthropic.claude-haiku-4-5-20251001-v1:0",
         validation_alias=AliasChoices("CLAUDE_FAST_MODEL_ID", "L1_MODEL_ID", "L2_MODEL_ID"),
     )
-    l3_model_id: str = Field(default="apac.amazon.nova-pro-v1:0", alias="L3_MODEL_ID")
+    l3_model_id: str = Field(
+        default="openai.gpt-oss-120b-1:0",
+        validation_alias=AliasChoices("VERIFIER_MODEL_ID", "L3_MODEL_ID"),
+    )
     rerank_model_id: str = Field(default="amazon.rerank-v1:0", alias="RERANK_MODEL_ID")
     rerank_provider: RerankProvider = Field(
         default=RerankProvider.BEDROCK,
@@ -133,6 +136,10 @@ class Settings(BaseSettings):
     @property
     def l2_model_id(self) -> str:
         return self.claude_fast_model_id
+
+    @property
+    def verifier_model_id(self) -> str:
+        return self.l3_model_id
 
     @model_validator(mode="after")
     def _validate_bedrock_region_and_profiles(self) -> Settings:

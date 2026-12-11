@@ -9,7 +9,7 @@ cards_per_skill: 5
 max_budget_usd: 1.0
 models:
   l2_model_id: global.anthropic.claude-haiku-4-5-20251001-v1:0
-  l3_model_id: apac.amazon.nova-pro-v1:0
+  l3_model_id: openai.gpt-oss-120b-1:0
   rerank_model_id: amazon.rerank-v1:0
   aws_region: ap-northeast-1
 limits:

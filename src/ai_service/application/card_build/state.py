@@ -46,6 +46,7 @@ class VerifiedNuggetPayload(TypedDict):
     term_overlap_ok: bool
     probe_verified: bool
     diagnose_verified: bool
+    reason: str
 
 
 class CardBuildState(TypedDict, total=False):
@@ -92,4 +93,5 @@ class CardBuildState(TypedDict, total=False):
     stored_cards: list[Card]
     cost_usd: float
     status: str  # "stored" | "merged" | "skipped" | "dropped"
+    drop_reason: str | None
     raw_metadata: dict[str, Any]

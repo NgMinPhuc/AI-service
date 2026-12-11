@@ -98,11 +98,18 @@ async def test_fake_llm_verifier_and_guard() -> None:
     assert d1 == d2
 
     verifier: VerifierClient = FakeVerifierClient()
-    verdict, _ = await verifier.verify_nugget(
-        nugget_text="b-tree index speeds up reads",
-        evidence_texts=["b-tree index speeds up reads in postgres"],
+    results, _ = await verifier.verify_card(
+        question="How do B-tree indexes help?",
+        nuggets=[
+            {
+                "text": "b-tree index speeds up reads",
+                "probe_question": "",
+                "diagnose_question": "",
+            }
+        ],
+        evidence=["b-tree index speeds up reads in postgres"],
     )
-    assert verdict == L3Verdict.SUPPORTED
+    assert results[0]["verdict"] == L3Verdict.SUPPORTED
 
     guard: GuardClient = FakeGuardClient()
     assert (await guard.check_input("normal technical answer"))[0] == GuardVerdict.ALLOW
