@@ -20,6 +20,7 @@ from ai_service.application.card_build import (
 )
 from ai_service.application.card_build.nodes import (
     node_plan,
+    node_retrieve,
     node_revise,
     node_verify,
 )
@@ -1072,3 +1073,129 @@ def test_draft_prompt_requests_five_nuggets_and_evidence_quote() -> None:
     )
     assert "exactly 5 rubric nuggets" in prompt
     assert "evidence_quote" in prompt
+
+
+@pytest.mark.asyncio
+async def test_retrieve_relaxes_parent_heading_up_to_two_levels_and_succeeds() -> None:
+    leaf = "hadoop > WebHDFS REST API > File and Directory Operations > Delete a File/Directory"
+    parent_1 = "hadoop > WebHDFS REST API > File and Directory Operations"
+    parent_2 = "hadoop > WebHDFS REST API"
+
+    c1 = _make_chunk(
+        "c1",
+        "WebHDFS delete endpoint removes files.",
+        skill="hadoop",
+        heading_path=leaf,
+    )
+    c2 = _make_chunk(
+        "c2",
+        "WebHDFS REST API supports HTTP operations on HDFS.",
+        skill="hadoop",
+        heading_path=parent_2,
+    )
+
+    class _PrefixRetriever:
+        def __init__(self) -> None:
+            self.seen_prefixes: list[str | None] = []
+
+        async def search(
+            self,
+            query: str,
+            *,
+            skill_ids: list[str] | None = None,
+            top_k: int = 20,
+            heading_prefix: str | None = None,
+        ) -> list[Chunk]:
+            _ = (query, skill_ids, top_k)
+            self.seen_prefixes.append(heading_prefix)
+            if heading_prefix == parent_2:
+                return [c1, c2]
+            return [c1]
+
+    retriever = _PrefixRetriever()
+    deps = CardBuildDeps(
+        retriever=retriever,
+        reranker=None,
+        llm=ScriptedLLM([]),
+        verifier=ScriptedVerifier(),
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    out = await node_retrieve({"skill_id": "hadoop", "heading_path": leaf}, deps)
+
+    assert out["skip_reason"] is None
+    assert len(out["chunks"]) == 2
+    assert out["retrieval_heading"] == parent_2
+    assert retriever.seen_prefixes == [leaf, parent_1, parent_2]
+
+
+@pytest.mark.asyncio
+async def test_retrieve_relax_fails_and_never_drops_below_two_segments() -> None:
+    leaf = "hadoop > WebHDFS REST API > File and Directory Operations > Delete a File/Directory"
+    parent_1 = "hadoop > WebHDFS REST API > File and Directory Operations"
+    parent_2 = "hadoop > WebHDFS REST API"
+    only_one = _make_chunk("c1", "Single chunk.", skill="hadoop", heading_path=leaf)
+
+    class _SingleChunkRetriever:
+        def __init__(self) -> None:
+            self.seen_prefixes: list[str | None] = []
+
+        async def search(
+            self,
+            query: str,
+            *,
+            skill_ids: list[str] | None = None,
+            top_k: int = 20,
+            heading_prefix: str | None = None,
+        ) -> list[Chunk]:
+            _ = (query, skill_ids, top_k)
+            self.seen_prefixes.append(heading_prefix)
+            return [only_one]
+
+    retriever = _SingleChunkRetriever()
+    deps = CardBuildDeps(
+        retriever=retriever,
+        reranker=None,
+        llm=ScriptedLLM([]),
+        verifier=ScriptedVerifier(),
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    out = await node_retrieve({"skill_id": "hadoop", "heading_path": leaf}, deps)
+
+    assert out["status"] == "skipped"
+    assert out["skip_reason"] == "too_few_chunks"
+    assert out["retrieval_heading"] == parent_2
+    assert retriever.seen_prefixes == [leaf, parent_1, parent_2]
+    assert "hadoop" not in retriever.seen_prefixes
+
+
+def test_plan_targets_dedupes_by_first_three_segments_before_fallback() -> None:
+    chunks = [
+        _make_chunk("c1", "t1", skill="hadoop", heading_path="hadoop > WebHDFS > Ops > Create"),
+        _make_chunk("c2", "t2", skill="hadoop", heading_path="hadoop > WebHDFS > Ops > Delete"),
+        _make_chunk("c3", "t3", skill="hadoop", heading_path="hadoop > WebHDFS > Auth > Kerberos"),
+        _make_chunk("c4", "t4", skill="hadoop", heading_path="hadoop > HDFS > Architecture"),
+    ]
+    targets_3 = plan_targets(
+        skill_chunks={"hadoop": chunks},
+        existing_counts={},
+        cards_per_skill=3,
+    )
+    assert [h for _, h in targets_3] == [
+        "hadoop > WebHDFS > Ops > Create",
+        "hadoop > WebHDFS > Auth > Kerberos",
+        "hadoop > HDFS > Architecture",
+    ]
+
+    targets_4 = plan_targets(
+        skill_chunks={"hadoop": chunks},
+        existing_counts={},
+        cards_per_skill=4,
+    )
+    assert [h for _, h in targets_4] == [
+        "hadoop > WebHDFS > Ops > Create",
+        "hadoop > WebHDFS > Auth > Kerberos",
+        "hadoop > HDFS > Architecture",
+        "hadoop > WebHDFS > Ops > Delete",
+    ]

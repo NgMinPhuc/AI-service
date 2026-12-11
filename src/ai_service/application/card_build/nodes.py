@@ -130,6 +130,23 @@ def _matches_split(chunk_split: str, target_split: str | None) -> bool:
     return chunk_split == target_split
 
 
+def _heading_segments(heading_path: str) -> list[str]:
+    return [seg.strip() for seg in heading_path.split(" > ") if seg.strip()]
+
+
+def _heading_prefix_key(heading_path: str, max_depth: int = 3) -> str:
+    segments = _heading_segments(heading_path)
+    return " > ".join(segments[:max_depth]) if segments else heading_path.strip()
+
+
+def _relax_heading_prefix(heading_path: str) -> str | None:
+    """Drop the last ' > ' segment, never going shorter than 2 segments ('skill > X')."""
+    segments = _heading_segments(heading_path)
+    if len(segments) <= 2:
+        return None
+    return " > ".join(segments[:-1])
+
+
 def plan_targets(
     *,
     skill_chunks: dict[str, list[Chunk]],
@@ -138,13 +155,18 @@ def plan_targets(
     target_tier: int = 1,
     target_split: str | None = None,
 ) -> list[tuple[str, str]]:
-    """Select missing (skill_id, heading_path) targets for tier B and split."""
+    """Select missing (skill_id, heading_path) targets for tier B and split.
+
+    Prefers distinct headings at depth <= 3 (deduped by first 3 segments) before
+    falling back to deeper headings that share a 3-segment prefix.
+    """
     targets: list[tuple[str, str]] = []
     for skill_id, chunks in skill_chunks.items():
         current = existing_counts.get(skill_id, 0)
         needed = max(0, cards_per_skill - current)
         if needed == 0:
             continue
+        unique_headings: list[str] = []
         seen_headings: set[str] = set()
         for chunk in chunks:
             if chunk.tier != target_tier or not _matches_split(chunk.split, target_split):
@@ -153,9 +175,26 @@ def plan_targets(
             if heading in seen_headings:
                 continue
             seen_headings.add(heading)
+            unique_headings.append(heading)
+
+        selected: list[str] = []
+        fallback: list[str] = []
+        seen_prefixes: set[str] = set()
+        for heading in unique_headings:
+            prefix_key = _heading_prefix_key(heading, max_depth=3)
+            if prefix_key not in seen_prefixes:
+                seen_prefixes.add(prefix_key)
+                selected.append(heading)
+                if len(selected) >= needed:
+                    break
+            else:
+                fallback.append(heading)
+
+        if len(selected) < needed:
+            selected.extend(fallback[: needed - len(selected)])
+
+        for heading in selected:
             targets.append((skill_id, heading))
-            if len(seen_headings) >= needed:
-                break
     return targets
 
 
@@ -199,19 +238,20 @@ async def node_plan(state: CardBuildState, deps: CardBuildDeps) -> CardBuildStat
 
 
 async def node_retrieve(state: CardBuildState, deps: CardBuildDeps) -> CardBuildState:
-    """Hybrid search filtered by heading_path -> rerank top-5 -> relax if top-1 < tau."""
+    """Hybrid search by heading_path -> rerank top-5 -> relax if top-1 < tau or <2 chunks."""
     skill_id = state["skill_id"]
     heading_path = state["heading_path"]
     target_tier = state.get("tier", deps.config.target_tier)
     target_split = state.get("split", deps.config.target_split)
 
     query = f"{skill_id} {heading_path}".strip()
+    used_heading = heading_path
     expansion = await retrieve_with_expansion(
         query=query,
         retriever=deps.retriever,
         reranker=deps.reranker,
         skill_ids=[skill_id],
-        heading_prefix=heading_path,
+        heading_prefix=used_heading,
         tau=deps.config.tau,
         rrf_top_k=deps.config.rrf_top_k,
         rerank_top_n=deps.config.rerank_top_n,
@@ -223,9 +263,34 @@ async def node_retrieve(state: CardBuildState, deps: CardBuildDeps) -> CardBuild
         if c.tier == target_tier and _matches_split(c.split, target_split)
     ][: deps.config.max_chunks_for_draft]
 
+    # Relax heading_prefix up to 2 parent levels (never shorter than 2 segments: "skill > X")
+    for _ in range(2):
+        if len(filtered) >= 2:
+            break
+        relaxed = _relax_heading_prefix(used_heading)
+        if relaxed is None:
+            break
+        used_heading = relaxed
+        expansion = await retrieve_with_expansion(
+            query=query,
+            retriever=deps.retriever,
+            reranker=deps.reranker,
+            skill_ids=[skill_id],
+            heading_prefix=used_heading,
+            tau=deps.config.tau,
+            rrf_top_k=deps.config.rrf_top_k,
+            rerank_top_n=deps.config.rerank_top_n,
+        )
+        filtered = [
+            c
+            for c in expansion.chunks
+            if c.tier == target_tier and _matches_split(c.split, target_split)
+        ][: deps.config.max_chunks_for_draft]
+
     if len(filtered) < 2:
         return {
             "chunks": filtered,
+            "retrieval_heading": used_heading,
             "expansion_stage": expansion.stage,
             "top_score": expansion.top_score,
             "skip_reason": "too_few_chunks",
@@ -239,6 +304,7 @@ async def node_retrieve(state: CardBuildState, deps: CardBuildDeps) -> CardBuild
         )
         return {
             "chunks": filtered,
+            "retrieval_heading": used_heading,
             "expansion_stage": expansion.stage,
             "top_score": expansion.top_score,
             "skip_reason": reason,
@@ -247,6 +313,7 @@ async def node_retrieve(state: CardBuildState, deps: CardBuildDeps) -> CardBuild
 
     return {
         "chunks": filtered,
+        "retrieval_heading": used_heading,
         "expansion_stage": expansion.stage,
         "top_score": expansion.top_score,
         "skip_reason": None,
