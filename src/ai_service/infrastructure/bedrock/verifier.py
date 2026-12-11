@@ -70,6 +70,7 @@ class BedrockVerifierClient:
         cost_tracker: CostTracker | None = None,
         boto_client: Any | None = None,
         max_attempts: int = 3,
+        max_delay_seconds: float = 4.0,
     ) -> None:
         assert_non_claude_model(model_id)
         self._region_name = region_name
@@ -77,6 +78,7 @@ class BedrockVerifierClient:
         self._pricing = pricing
         self._cost_tracker = cost_tracker
         self._max_attempts = max_attempts
+        self._max_delay_seconds = max_delay_seconds
         self._client = boto_client or boto3.client("bedrock-runtime", region_name=region_name)
 
     @property
@@ -126,6 +128,7 @@ class BedrockVerifierClient:
             model_id=self._model_id,
             deadline=deadline,
             max_attempts=self._max_attempts,
+            max_delay_seconds=self._max_delay_seconds,
         )
         latency_ms = int((time.monotonic() - started) * 1000)
 

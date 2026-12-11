@@ -132,3 +132,29 @@ async def test_live_verifier_nova_pro() -> None:
     )
     assert verdict == L3Verdict.SUPPORTED
     assert cost.prompt_tokens > 0
+
+
+@pytest.mark.asyncio
+async def test_verifier_forwards_retry_backoff_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Offline card build passes longer backoff so Nova Pro throttling does not fail items."""
+    import ai_service.infrastructure.bedrock.verifier as verifier_module
+
+    captured: dict[str, Any] = {}
+
+    async def _fake_retry(fn: Any, **kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        raise ExternalServiceError("stop after capture")
+
+    monkeypatch.setattr(verifier_module, "run_with_deadline_retry", _fake_retry)
+    verifier = BedrockVerifierClient(
+        region_name="ap-southeast-2",
+        boto_client=object(),
+        max_attempts=8,
+        max_delay_seconds=30.0,
+    )
+
+    with pytest.raises(ExternalServiceError):
+        await verifier.verify_nugget(nugget_text="Claim", evidence_texts=["evidence"])
+
+    assert captured["max_attempts"] == 8
+    assert captured["max_delay_seconds"] == 30.0
