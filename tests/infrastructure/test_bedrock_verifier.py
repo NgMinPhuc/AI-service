@@ -386,3 +386,122 @@ async def test_verifier_forwards_retry_backoff_settings(monkeypatch: pytest.Monk
 
     assert captured["max_attempts"] == 8
     assert captured["max_delay_seconds"] == 30.0
+
+
+
+async def test_verify_card_skips_reasoning_content_before_tool_use() -> None:
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
+    stubber = Stubber(boto_client)
+    stubber.add_response(
+        "converse",
+        {
+            "output": {
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "reasoningContent": {
+                                "reasoningText": {"text": "Thinking through the nugget..."}
+                            }
+                        },
+                        {
+                            "toolUse": {
+                                "toolUseId": "tu-r1",
+                                "name": "emit_card_verification",
+                                "input": {
+                                    "results": [
+                                        {
+                                            "verdict": "supported",
+                                            "probe_ok": True,
+                                            "diagnose_ok": True,
+                                            "reason": "explicitly stated",
+                                        }
+                                    ]
+                                },
+                            }
+                        },
+                    ],
+                }
+            },
+            "stopReason": "tool_use",
+            "usage": {"inputTokens": 200, "outputTokens": 120, "totalTokens": 320},
+            "metrics": {"latencyMs": 50},
+        },
+    )
+
+    verifier = BedrockVerifierClient(boto_client=boto_client)
+    with stubber:
+        results, _ = await verifier.verify_card(
+            question="How do B-tree indexes work?",
+            nuggets=[_sample_nuggets()[0]],
+            evidence=["B-tree indexes speed up equality and range reads."],
+        )
+
+    assert len(results) == 1
+    assert results[0]["verdict"] == L3Verdict.SUPPORTED
+
+
+async def test_verify_card_max_tokens_retries_once_with_doubled_limit() -> None:
+    from botocore.stub import ANY
+
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
+    stubber = Stubber(boto_client)
+    stubber.add_response(
+        "converse",
+        {
+            "output": {
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "reasoningContent": {
+                                "reasoningText": {"text": "Truncated reasoning..."}
+                            }
+                        }
+                    ],
+                }
+            },
+            "stopReason": "max_tokens",
+            "usage": {"inputTokens": 300, "outputTokens": 4096, "totalTokens": 4396},
+            "metrics": {"latencyMs": 100},
+        },
+        expected_params={
+            "modelId": DEFAULT_VERIFIER_MODEL_ID,
+            "system": ANY,
+            "messages": ANY,
+            "toolConfig": ANY,
+            "inferenceConfig": {"maxTokens": 4096},
+        },
+    )
+    stubber.add_response(
+        "converse",
+        _verify_card_response(
+            [
+                {
+                    "verdict": "supported",
+                    "probe_ok": True,
+                    "diagnose_ok": True,
+                    "reason": "succeeded with doubled maxTokens",
+                }
+            ]
+        ),
+        expected_params={
+            "modelId": DEFAULT_VERIFIER_MODEL_ID,
+            "system": ANY,
+            "messages": ANY,
+            "toolConfig": ANY,
+            "inferenceConfig": {"maxTokens": 8192},
+        },
+    )
+
+    verifier = BedrockVerifierClient(boto_client=boto_client, max_attempts=1)
+    with stubber:
+        results, cost = await verifier.verify_card(
+            question="How do B-tree indexes work?",
+            nuggets=[_sample_nuggets()[0]],
+            evidence=["B-tree indexes speed up equality and range reads."],
+        )
+
+    assert len(results) == 1
+    assert results[0]["verdict"] == L3Verdict.SUPPORTED
+    assert cost.prompt_tokens == 1300
