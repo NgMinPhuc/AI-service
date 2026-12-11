@@ -55,11 +55,15 @@ class LocalCrossEncoderReranker:
             if self._model is not None:
                 return
             from sentence_transformers import CrossEncoder
+            from torch import nn
 
+            # CrossEncoder applies Sigmoid by default for num_labels=1. Force raw logits so
+            # _score_sync applies sigmoid once; twice squashes scores into 0.5-0.73.
             self._model = CrossEncoder(
                 self._model_path,
                 device=self._device,
                 max_length=self._max_length,
+                activation_fn=nn.Identity(),
             )
 
     def warmup(self) -> None:

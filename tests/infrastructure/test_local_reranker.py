@@ -121,9 +121,16 @@ async def test_local_reranker_loads_cross_encoder_lazily_once(
     init_calls: list[dict[str, Any]] = []
 
     class _FakeCrossEncoderClass:
-        def __init__(self, model_name: str, *, device: str, max_length: int) -> None:
+        def __init__(
+            self, model_name: str, *, device: str, max_length: int, activation_fn: object
+        ) -> None:
             init_calls.append(
-                {"model_name": model_name, "device": device, "max_length": max_length}
+                {
+                    "model_name": model_name,
+                    "device": device,
+                    "max_length": max_length,
+                    "activation_fn": activation_fn,
+                }
             )
 
         def predict(
@@ -145,13 +152,13 @@ async def test_local_reranker_loads_cross_encoder_lazily_once(
     await reranker.rerank("q1", [_chunk("c1", "text 1")], top_n=1)
     await reranker.rerank("q2", [_chunk("c2", "text 2")], top_n=1)
 
-    assert init_calls == [
-        {
-            "model_name": "/models/bge-reranker-v2-m3",
-            "device": "cpu",
-            "max_length": 512,
-        }
-    ]
+    assert len(init_calls) == 1
+    call = init_calls[0]
+    assert call["model_name"] == "/models/bge-reranker-v2-m3"
+    assert call["device"] == "cpu"
+    assert call["max_length"] == 512
+    # Regression: raw logits (Identity) so sigmoid is applied exactly once.
+    assert type(call["activation_fn"]).__name__ == "Identity"
 
 
 def test_rerank_config_defaults_and_backward_compat() -> None:
