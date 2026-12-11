@@ -150,7 +150,7 @@ class BedrockVerifierClient:
     def __init__(
         self,
         *,
-        region_name: str = "ap-northeast-1",
+        region_name: str = "ap-southeast-2",
         model_id: str = DEFAULT_VERIFIER_MODEL_ID,
         pricing: dict[str, ModelPrice] | None = None,
         cost_tracker: CostTracker | None = None,

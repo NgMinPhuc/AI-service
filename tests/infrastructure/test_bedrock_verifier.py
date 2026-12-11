@@ -360,7 +360,7 @@ async def test_live_verifier_gpt_oss() -> None:
 
 @pytest.mark.asyncio
 async def test_verifier_forwards_retry_backoff_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Offline card build passes longer backoff so Nova Pro throttling does not fail items."""
+    """Offline card build passes longer backoff so Bedrock throttling does not fail items."""
     import ai_service.infrastructure.bedrock.verifier as verifier_module
 
     captured: dict[str, Any] = {}
