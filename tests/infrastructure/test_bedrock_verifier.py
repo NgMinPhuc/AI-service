@@ -12,13 +12,14 @@ from botocore.stub import Stubber
 from ai_service.domain.errors import ExternalServiceError, ValidationError
 from ai_service.domain.models import L3Verdict
 from ai_service.infrastructure.bedrock.verifier import (
+    DEFAULT_VERIFIER_MODEL_ID,
     BedrockVerifierClient,
     assert_non_claude_model,
 )
 from ai_service.infrastructure.cost.tracker import CostTracker
 
 
-def _verify_response(verdict: str) -> dict[str, Any]:
+def _verify_card_response(results: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "output": {
             "message": {
@@ -27,17 +28,54 @@ def _verify_response(verdict: str) -> dict[str, Any]:
                     {
                         "toolUse": {
                             "toolUseId": "tu-v1",
-                            "name": "emit_verification",
-                            "input": {"verdict": verdict, "reason": "checked"},
+                            "name": "emit_card_verification",
+                            "input": {"results": results},
                         }
                     }
                 ],
             }
         },
         "stopReason": "tool_use",
-        "usage": {"inputTokens": 80, "outputTokens": 20, "totalTokens": 100},
+        "usage": {"inputTokens": 1000, "outputTokens": 500, "totalTokens": 1500},
         "metrics": {"latencyMs": 40},
     }
+
+
+def _malformed_response() -> dict[str, Any]:
+    return {
+        "output": {
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "toolUse": {
+                            "toolUseId": "tu-bad",
+                            "name": "emit_card_verification",
+                            "input": {"results": "not-a-list"},
+                        }
+                    }
+                ],
+            }
+        },
+        "stopReason": "tool_use",
+        "usage": {"inputTokens": 100, "outputTokens": 20, "totalTokens": 120},
+        "metrics": {"latencyMs": 10},
+    }
+
+
+def _sample_nuggets() -> list[dict[str, Any]]:
+    return [
+        {
+            "text": "B-tree indexes speed up equality and range reads.",
+            "probe_question": "When does a B-tree index help range queries?",
+            "diagnose_question": "Why might a full table scan still occur?",
+        },
+        {
+            "text": "Indexes add write overhead on INSERT and UPDATE.",
+            "probe_question": "How do indexes affect write latency?",
+            "diagnose_question": "What happens when a table has too many indexes?",
+        },
+    ]
 
 
 def test_rejects_claude_family_at_startup() -> None:
@@ -47,60 +85,230 @@ def test_rejects_claude_family_at_startup() -> None:
     with pytest.raises(ValidationError, match="Claude/Anthropic"):
         assert_non_claude_model("us.anthropic.claude-sonnet-4-6-v1:0")
 
-    # Non-Claude models pass
-    assert_non_claude_model("amazon.nova-pro-v1:0")
+    # Non-Claude models pass (default is gpt-oss-120b)
+    assert DEFAULT_VERIFIER_MODEL_ID == "openai.gpt-oss-120b-1:0"
+    assert_non_claude_model("openai.gpt-oss-120b-1:0")
     assert_non_claude_model("meta.llama3-70b-instruct-v1:0")
 
 
-@pytest.mark.parametrize(
-    ("raw_verdict", "expected"),
-    [
-        ("supported", L3Verdict.SUPPORTED),
-        ("unsupported", L3Verdict.UNSUPPORTED),
-        ("contradicted", L3Verdict.CONTRADICTED),
-        ("insufficient", L3Verdict.INSUFFICIENT),
-    ],
-)
-async def test_verify_nugget_verdicts(raw_verdict: str, expected: L3Verdict) -> None:
-    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-1")
+async def test_verify_card_all_supported() -> None:
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
     stubber = Stubber(boto_client)
-    stubber.add_response("converse", _verify_response(raw_verdict))
+    stubber.add_response(
+        "converse",
+        _verify_card_response(
+            [
+                {
+                    "verdict": "supported",
+                    "probe_ok": True,
+                    "diagnose_ok": True,
+                    "reason": "explicitly stated",
+                },
+                {
+                    "verdict": "supported",
+                    "probe_ok": True,
+                    "diagnose_ok": True,
+                    "reason": "explicitly stated",
+                },
+            ]
+        ),
+    )
 
     tracker = CostTracker(daily_budget_usd=5.0)
     verifier = BedrockVerifierClient(
-        model_id="amazon.nova-pro-v1:0",
         boto_client=boto_client,
         cost_tracker=tracker,
     )
 
     with stubber:
-        verdict, cost = await verifier.verify_nugget(
-            nugget_text="Indexes speed up reads.",
-            evidence_texts=["B-tree indexes speed up equality and range reads."],
+        results, cost = await verifier.verify_card(
+            question="How do B-tree indexes work?",
+            nuggets=_sample_nuggets(),
+            evidence=[
+                "B-tree indexes speed up equality and range reads "
+                "but add write overhead on INSERT and UPDATE."
+            ],
         )
 
-    assert verdict == expected
-    assert cost.prompt_tokens == 80
-    assert cost.model_id == "amazon.nova-pro-v1:0"
+    assert len(results) == 2
+    assert all(r["verdict"] == L3Verdict.SUPPORTED for r in results)
+    assert all(r["probe_ok"] and r["diagnose_ok"] for r in results)
+    assert all(r["term_overlap_ok"] for r in results)
+    assert cost.model_id == "openai.gpt-oss-120b-1:0"
+    # 1000 in @ $0.15/1M (= 0.00015) + 500 out @ $0.62/1M (= 0.00031) = 0.00046
+    assert cost.estimated_cost_usd == pytest.approx(0.00046, rel=1e-6)
     assert len(tracker.records) == 1
 
 
-async def test_verify_nugget_empty_evidence_returns_unsupported() -> None:
-    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-1")
+async def test_verify_card_one_contradicted() -> None:
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
+    stubber = Stubber(boto_client)
+    stubber.add_response(
+        "converse",
+        _verify_card_response(
+            [
+                {
+                    "verdict": "supported",
+                    "probe_ok": True,
+                    "diagnose_ok": True,
+                    "reason": "matches chunk",
+                },
+                {
+                    "verdict": "contradicted",
+                    "probe_ok": False,
+                    "diagnose_ok": True,
+                    "reason": "chunk says writes are slower, not faster",
+                },
+            ]
+        ),
+    )
+
     verifier = BedrockVerifierClient(boto_client=boto_client)
-    verdict, cost = await verifier.verify_nugget(nugget_text="Claim", evidence_texts=[])
-    assert verdict == L3Verdict.UNSUPPORTED
+    with stubber:
+        results, _ = await verifier.verify_card(
+            question="How do B-tree indexes work?",
+            nuggets=_sample_nuggets(),
+            evidence=["B-tree indexes speed up reads and slow down writes."],
+        )
+
+    assert results[0]["verdict"] == L3Verdict.SUPPORTED
+    assert results[1]["verdict"] == L3Verdict.CONTRADICTED
+    assert "slower" in results[1]["reason"]
+
+
+async def test_verify_card_bad_probe_does_not_downgrade_nugget() -> None:
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
+    stubber = Stubber(boto_client)
+    stubber.add_response(
+        "converse",
+        _verify_card_response(
+            [
+                {
+                    "verdict": "supported",
+                    "probe_ok": False,
+                    "diagnose_ok": True,
+                    "reason": "probe asks about hash indexes not in chunk",
+                }
+            ]
+        ),
+    )
+
+    verifier = BedrockVerifierClient(boto_client=boto_client)
+    with stubber:
+        results, _ = await verifier.verify_card(
+            question="How do B-tree indexes work?",
+            nuggets=[_sample_nuggets()[0]],
+            evidence=["B-tree indexes speed up equality and range reads."],
+        )
+
+    assert results[0]["verdict"] == L3Verdict.SUPPORTED
+    assert results[0]["probe_ok"] is False
+    assert results[0]["diagnose_ok"] is True
+
+
+async def test_verify_card_no_keyword_overlap_still_supported() -> None:
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
+    stubber = Stubber(boto_client)
+    stubber.add_response(
+        "converse",
+        _verify_card_response(
+            [
+                {
+                    "verdict": "supported",
+                    "probe_ok": True,
+                    "diagnose_ok": True,
+                    "reason": "paraphrase supported by evidence",
+                }
+            ]
+        ),
+    )
+
+    verifier = BedrockVerifierClient(boto_client=boto_client)
+    with stubber:
+        results, _ = await verifier.verify_card(
+            question="Explain caching.",
+            nuggets=[
+                {
+                    "text": "Storing hot items in RAM lowers latency.",
+                    "probe_question": "Why keep popular records in memory?",
+                    "diagnose_question": "What happens on cache eviction?",
+                }
+            ],
+            evidence=["Keeping frequently accessed entries in memory accelerates lookups."],
+        )
+
+    assert results[0]["term_overlap_ok"] is False
+    assert results[0]["verdict"] == L3Verdict.SUPPORTED
+
+
+async def test_verify_card_malformed_json_retries_then_succeeds() -> None:
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
+    stubber = Stubber(boto_client)
+    stubber.add_response("converse", _malformed_response())
+    stubber.add_response(
+        "converse",
+        _verify_card_response(
+            [
+                {
+                    "verdict": "supported",
+                    "probe_ok": True,
+                    "diagnose_ok": True,
+                    "reason": "ok on retry",
+                }
+            ]
+        ),
+    )
+
+    verifier = BedrockVerifierClient(boto_client=boto_client, max_attempts=2)
+    with stubber:
+        results, cost = await verifier.verify_card(
+            question="How do B-tree indexes work?",
+            nuggets=[_sample_nuggets()[0]],
+            evidence=["B-tree indexes speed up equality and range reads."],
+        )
+
+    assert len(results) == 1
+    assert results[0]["verdict"] == L3Verdict.SUPPORTED
+    assert cost.prompt_tokens == 1100
+
+
+async def test_verify_card_empty_evidence_returns_unsupported() -> None:
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
+    verifier = BedrockVerifierClient(boto_client=boto_client)
+    results, cost = await verifier.verify_card(
+        question="Q",
+        nuggets=[{"text": "Claim", "probe_question": "", "diagnose_question": ""}],
+        evidence=[],
+    )
+    assert len(results) == 1
+    assert results[0]["verdict"] == L3Verdict.UNSUPPORTED
     assert cost.prompt_tokens == 0
 
 
-async def test_verify_nugget_invalid_verdict_raises() -> None:
-    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-1")
+async def test_verify_card_invalid_verdict_raises() -> None:
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
     stubber = Stubber(boto_client)
-    stubber.add_response("converse", _verify_response("unknown_verdict"))
+    stubber.add_response(
+        "converse",
+        _verify_card_response(
+            [
+                {
+                    "verdict": "unknown_verdict",
+                    "probe_ok": True,
+                    "diagnose_ok": True,
+                    "reason": "",
+                }
+            ]
+        ),
+    )
 
-    verifier = BedrockVerifierClient(boto_client=boto_client)
-    with stubber, pytest.raises(ExternalServiceError, match="invalid verdict"):
-        await verifier.verify_nugget(nugget_text="Claim", evidence_texts=["Evidence"])
+    verifier = BedrockVerifierClient(boto_client=boto_client, max_attempts=1)
+    with stubber, pytest.raises(ExternalServiceError, match="invalid"):
+        await verifier.verify_card(
+            question="Q",
+            nuggets=[{"text": "Claim", "probe_question": "", "diagnose_question": ""}],
+            evidence=["Evidence"],
+        )
 
 
 async def test_l3_verdict_exact_4_labels_rejects_partial() -> None:
@@ -110,13 +318,22 @@ async def test_l3_verdict_exact_4_labels_rejects_partial() -> None:
         "contradicted",
         "insufficient",
     }
-    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-1")
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
     stubber = Stubber(boto_client)
-    stubber.add_response("converse", _verify_response("partial"))
+    stubber.add_response(
+        "converse",
+        _verify_card_response(
+            [{"verdict": "partial", "probe_ok": True, "diagnose_ok": True, "reason": ""}]
+        ),
+    )
 
-    verifier = BedrockVerifierClient(boto_client=boto_client)
-    with stubber, pytest.raises(ExternalServiceError, match="invalid verdict"):
-        await verifier.verify_nugget(nugget_text="Claim", evidence_texts=["Evidence"])
+    verifier = BedrockVerifierClient(boto_client=boto_client, max_attempts=1)
+    with stubber, pytest.raises(ExternalServiceError, match="invalid"):
+        await verifier.verify_card(
+            question="Q",
+            nuggets=[{"text": "Claim", "probe_question": "", "diagnose_question": ""}],
+            evidence=["Evidence"],
+        )
 
 
 @pytest.mark.live
@@ -124,13 +341,20 @@ async def test_l3_verdict_exact_4_labels_rejects_partial() -> None:
     os.getenv("RUN_LIVE_BEDROCK") != "1",
     reason="Set RUN_LIVE_BEDROCK=1 with AWS credentials to run live Bedrock test",
 )
-async def test_live_verifier_nova_pro() -> None:
-    verifier = BedrockVerifierClient(region_name=os.getenv("AWS_REGION", "ap-southeast-1"))
-    verdict, cost = await verifier.verify_nugget(
-        nugget_text="TCP uses a three-way handshake (SYN, SYN-ACK, ACK).",
-        evidence_texts=["TCP establishes a connection using SYN, SYN-ACK, and ACK packets."],
+async def test_live_verifier_gpt_oss() -> None:
+    verifier = BedrockVerifierClient(region_name=os.getenv("AWS_REGION", "ap-southeast-2"))
+    results, cost = await verifier.verify_card(
+        question="How does TCP establish a connection?",
+        nuggets=[
+            {
+                "text": "TCP uses a three-way handshake (SYN, SYN-ACK, ACK).",
+                "probe_question": "What are the three packets in a TCP handshake?",
+                "diagnose_question": "What happens if SYN-ACK is dropped?",
+            }
+        ],
+        evidence=["TCP establishes a connection using SYN, SYN-ACK, and ACK packets."],
     )
-    assert verdict == L3Verdict.SUPPORTED
+    assert results[0]["verdict"] == L3Verdict.SUPPORTED
     assert cost.prompt_tokens > 0
 
 
@@ -154,7 +378,11 @@ async def test_verifier_forwards_retry_backoff_settings(monkeypatch: pytest.Monk
     )
 
     with pytest.raises(ExternalServiceError):
-        await verifier.verify_nugget(nugget_text="Claim", evidence_texts=["evidence"])
+        await verifier.verify_card(
+            question="Q",
+            nuggets=[{"text": "Claim", "probe_question": "", "diagnose_question": ""}],
+            evidence=["evidence"],
+        )
 
     assert captured["max_attempts"] == 8
     assert captured["max_delay_seconds"] == 30.0

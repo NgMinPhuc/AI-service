@@ -186,6 +186,7 @@ async def _run_build_cards_live(
     max_budget_usd: float,
     target_tier: int,
     target_split: str | None,
+    predictions_path: Path | None = None,
 ) -> dict[str, object]:
     """Build real dependencies from Settings and execute CardBuildRunner."""
     from psycopg_pool import AsyncConnectionPool
@@ -261,7 +262,7 @@ async def _run_build_cards_live(
         else:
             verifier = BedrockVerifierClient(
                 region_name=settings.aws_region,
-                model_id=settings.l3_model_id,
+                model_id=settings.verifier_model_id,
                 cost_tracker=cost_tracker,
                 max_attempts=OFFLINE_BEDROCK_MAX_ATTEMPTS,
                 max_delay_seconds=OFFLINE_BEDROCK_MAX_DELAY_SECONDS,
@@ -311,6 +312,7 @@ async def _run_build_cards_live(
             job_id=job_id,
             max_budget_usd=max_budget_usd,
             cards_per_skill=cards_per_skill,
+            predictions_path=predictions_path,
         )
         payload = asdict(report)
         payload["status"] = report.status.value
@@ -408,6 +410,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "split": split,
             "l2_model_id": settings.l2_model_id,
             "l3_model_id": settings.l3_model_id,
+            "verifier_model_id": getattr(settings, "verifier_model_id", settings.l3_model_id),
             "rerank_model_id": getattr(settings, "rerank_model_id", ""),
             "aws_region": getattr(settings, "aws_region", ""),
         }
@@ -434,6 +437,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             )
             return 1
+        from eval.harness.run_store import RunStore
+
+        run_ctx = RunStore(args.output_dir).create_run(
+            config=summary,
+            run_id=args.run_id,
+            prefix="card_build",
+        )
         report_payload = asyncio.run(
             _run_build_cards_live(
                 settings=settings,
@@ -443,14 +453,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_budget_usd=max_budget_usd,
                 target_tier=tier,
                 target_split=split,
+                predictions_path=run_ctx.predictions_path,
             )
-        )
-        from eval.harness.run_store import RunStore
-
-        run_ctx = RunStore(args.output_dir).create_run(
-            config=summary,
-            run_id=args.run_id,
-            prefix="card_build",
         )
         run_ctx.write_metrics(report_payload)
         output = {

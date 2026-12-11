@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Protocol
 
 from ai_service.domain.models import (
@@ -13,7 +13,6 @@ from ai_service.domain.models import (
     Chunk,
     Document,
     GuardVerdict,
-    L3Verdict,
     ParentChunk,
     ToolUseLoopResult,
     TurnCost,
@@ -94,14 +93,15 @@ class ToolUseLLMClient(Protocol):
 
 
 class VerifierClient(Protocol):
-    """L3 verifier checking whether a nugget is supported by source chunks."""
+    """L3 verifier checking a drafted card's nuggets, probes, and diagnoses in one call."""
 
-    async def verify_nugget(
+    async def verify_card(
         self,
         *,
-        nugget_text: str,
-        evidence_texts: list[str],
-    ) -> tuple[L3Verdict, TurnCost]: ...
+        question: str,
+        nuggets: Sequence[Mapping[str, Any]],
+        evidence: Sequence[str],
+    ) -> tuple[list[dict[str, Any]], TurnCost]: ...
 
 
 class GuardClient(Protocol):

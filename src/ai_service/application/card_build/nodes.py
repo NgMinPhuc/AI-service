@@ -377,14 +377,27 @@ async def node_dedup(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
 
 
 async def node_verify(state: CardBuildState, deps: CardBuildDeps) -> CardBuildState:
-    """L3 verify each nugget + probe + diagnose against cited chunks + code term check."""
-    chunk_map = {c.chunk_id: c.index_text for c in state.get("chunks", [])}
+    """L3 verify all nuggets, probes, and diagnoses of a card in ONE batched call."""
+    chunks = state.get("chunks", [])
+    chunk_map = {c.chunk_id: c.index_text for c in chunks}
+    evidence = [c.index_text for c in chunks]
+    draft_nuggets = state.get("draft_nuggets", [])
     total_cost = state.get("cost_usd", 0.0)
-    verified_list: list[VerifiedNuggetPayload] = []
 
-    for nugget in state.get("draft_nuggets", []):
-        evidence = [chunk_map[cid] for cid in nugget["chunk_ids"] if cid in chunk_map]
-        if not evidence:
+    if not draft_nuggets:
+        return {"verified_nuggets": [], "cost_usd": total_cost}
+
+    results, cost = await deps.verifier.verify_card(
+        question=state.get("draft_question", ""),
+        nuggets=draft_nuggets,
+        evidence=evidence,
+    )
+    total_cost += cost.estimated_cost_usd
+
+    verified_list: list[VerifiedNuggetPayload] = []
+    for idx, nugget in enumerate(draft_nuggets):
+        cited = [chunk_map[cid] for cid in nugget["chunk_ids"] if cid in chunk_map]
+        if not cited:
             verified_list.append(
                 VerifiedNuggetPayload(
                     **nugget,
@@ -392,53 +405,36 @@ async def node_verify(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
                     term_overlap_ok=False,
                     probe_verified=False,
                     diagnose_verified=False,
+                    reason="no valid cited chunks",
                 )
             )
             continue
 
-        term_ok = has_term_overlap(nugget["text"], evidence)
-        l3_verdict, cost = await deps.verifier.verify_nugget(
-            nugget_text=nugget["text"],
-            evidence_texts=evidence,
+        res = results[idx] if idx < len(results) else {}
+        raw_verdict = res.get("verdict", "unsupported")
+        verdict_val = (
+            raw_verdict.value
+            if isinstance(raw_verdict, L3Verdict)
+            else str(raw_verdict).strip().lower()
         )
-        total_cost += cost.estimated_cost_usd
+        if verdict_val not in ("supported", "contradicted", "insufficient", "unsupported"):
+            verdict_val = "unsupported"
 
-        verdict_val = l3_verdict.value
-        if verdict_val == "supported":
-            mapped_verdict = "supported" if term_ok else "unsupported"
-        elif verdict_val in ("contradicted", "insufficient", "unsupported"):
-            mapped_verdict = verdict_val
-        else:
-            mapped_verdict = "unsupported"
-
-        probe_ok = True
-        if nugget["probe_question"]:
-            pv, pcost = await deps.verifier.verify_nugget(
-                nugget_text=nugget["probe_question"],
-                evidence_texts=evidence,
-            )
-            total_cost += pcost.estimated_cost_usd
-            probe_ok = pv.value == "supported"
-
-        diag_ok = True
-        if nugget["diagnose_question"]:
-            dv, dcost = await deps.verifier.verify_nugget(
-                nugget_text=nugget["diagnose_question"],
-                evidence_texts=evidence,
-            )
-            total_cost += dcost.estimated_cost_usd
-            diag_ok = dv.value == "supported"
-
-        if mapped_verdict == "supported" and (not probe_ok or not diag_ok):
-            mapped_verdict = "insufficient"
+        # Keyword overlap is a diagnostic flag only; never downgrades verdict.
+        term_ok = has_term_overlap(nugget["text"], cited)
+        # Bad probe/diagnose marks only that question for fix; never downgrades the nugget.
+        probe_ok = True if not nugget["probe_question"] else bool(res.get("probe_ok", True))
+        diag_ok = True if not nugget["diagnose_question"] else bool(res.get("diagnose_ok", True))
+        reason = str(res.get("reason", "")).strip()
 
         verified_list.append(
             VerifiedNuggetPayload(
                 **nugget,
-                verdict=mapped_verdict,
+                verdict=verdict_val,
                 term_overlap_ok=term_ok,
                 probe_verified=probe_ok,
                 diagnose_verified=diag_ok,
+                reason=reason,
             )
         )
 
@@ -530,13 +526,25 @@ async def node_revise(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
                     combined = [*combined[:-1], reranked_new[0]]
                 chunks = combined
 
-    issues = [
-        f"- [{n['verdict']}] {n['text']}"
-        for n in state.get("verified_nuggets", [])
-        if n["verdict"] != "supported"
-    ]
+    issues: list[str] = []
+    for n in state.get("verified_nuggets", []):
+        reason_suffix = f" (reason: {n['reason']})" if n.get("reason") else ""
+        if n["verdict"] != "supported":
+            issues.append(f"- [{n['verdict']}] {n['text']}{reason_suffix}")
+        elif not n.get("probe_verified", True) or not n.get("diagnose_verified", True):
+            bad_qs = [
+                q
+                for q, ok in (
+                    ("probe_question", n.get("probe_verified", True)),
+                    ("diagnose_question", n.get("diagnose_verified", True)),
+                )
+                if not ok
+            ]
+            issues.append(
+                f"- [fix {'+'.join(bad_qs)}] {n['text']}{reason_suffix}"
+            )
     feedback = (
-        f"Route={route}. Fix or replace these nuggets using ONLY the provided chunks:\n"
+        f"Route={route}. Fix or replace these nuggets/questions using ONLY the provided chunks:\n"
         + "\n".join(issues)
     )
 
@@ -577,7 +585,8 @@ async def node_store(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
         n for n in state.get("verified_nuggets", []) if n["verdict"] == "supported"
     ]
     if len(supported) < deps.config.min_nuggets:
-        return {"status": "dropped", "skip_reason": "fewer_than_min_verified_nuggets"}
+        reason = "fewer_than_min_verified_nuggets"
+        return {"status": "dropped", "skip_reason": reason, "drop_reason": reason}
 
     main_card_id = f"card_{uuid.uuid4().hex[:12]}"
     nugget_models: list[Nugget] = []
@@ -601,7 +610,7 @@ async def node_store(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
                 verdict=L3Verdict.SUPPORTED,
             )
         )
-        if item["probe_question"]:
+        if item["probe_question"] and item.get("probe_verified", True):
             child_cards.append(
                 Card(
                     card_id=f"probe_{uuid.uuid4().hex[:12]}",
@@ -612,7 +621,7 @@ async def node_store(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
                     parent_card_id=main_card_id,
                 )
             )
-        if item["diagnose_question"]:
+        if item["diagnose_question"] and item.get("diagnose_verified", True):
             child_cards.append(
                 Card(
                     card_id=f"diag_{uuid.uuid4().hex[:12]}",
@@ -647,9 +656,19 @@ async def node_store(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
 
 async def node_drop(state: CardBuildState, deps: CardBuildDeps) -> CardBuildState:
     """Terminal node when a card fails verification or has < min_nuggets."""
-    _ = deps
+    verified = state.get("verified_nuggets", [])
+    supported_count = sum(1 for n in verified if n["verdict"] == "supported")
+    reason = (
+        state.get("drop_reason")
+        or state.get("skip_reason")
+        or (
+            f"dropped_after_verify(supported={supported_count}, "
+            f"min={deps.config.min_nuggets}, total={len(verified)})"
+        )
+    )
     return {
         "route_decision": "drop",
         "status": "dropped",
-        "skip_reason": state.get("skip_reason") or "dropped_after_verify",
+        "skip_reason": reason,
+        "drop_reason": reason,
     }

@@ -8,7 +8,7 @@ L2_DRAFT_SYSTEM_PROMPT = (
     "You are an expert technical interviewer creating grounded interview rubric cards. "
     "Use ONLY the provided source chunks. Do not invent facts outside the chunks. "
     "Return valid JSON with keys: question_text (string), difficulty (integer 1-5), "
-    "and nuggets (list of 3 to 5 objects). Each nugget object must have: "
+    "and nuggets (list of 4 to 5 objects). Each nugget object must have: "
     "text (string), importance ('core' or 'detail'), chunk_ids (non-empty list of IDs "
     "from the provided chunks), probe_question (string), and diagnose_question (string)."
 )
@@ -39,7 +39,7 @@ def build_draft_user_prompt(
         lines.append("")
 
     lines.append(
-        "Generate 1 main interview question, difficulty 1-5, and 3-5 rubric nuggets "
+        "Generate 1 main interview question, difficulty 1-5, and 4-5 rubric nuggets "
         "(each with core/detail importance, chunk_ids subset of above, 1 probe_question, "
         "and 1 diagnose_question)."
     )

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 from ai_service.application.card_build.graph import build_card_graph
 from ai_service.application.card_build.nodes import CardBuildDeps
@@ -57,6 +60,16 @@ def make_target_key(skill_id: str, heading_path: str) -> str:
     return f"{skill_id}::{heading_path}"
 
 
+def _append_prediction(predictions_path: Path | None, record: dict[str, Any]) -> None:
+    """Append a single item record to predictions.jsonl immediately as it finishes."""
+    if predictions_path is None:
+        return
+    predictions_path.parent.mkdir(parents=True, exist_ok=True)
+    with predictions_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        fh.flush()
+
+
 class CardBuildRunner:
     """Runs the LangGraph card-build workflow over (skill_id, heading_path) targets.
 
@@ -78,6 +91,7 @@ class CardBuildRunner:
         job_id: str | None = None,
         max_budget_usd: float | None = None,
         cards_per_skill: int | None = None,
+        predictions_path: Path | None = None,
     ) -> CardBuildReport:
         budget_limit = (
             self._deps.config.max_budget_usd if max_budget_usd is None else max_budget_usd
@@ -213,6 +227,17 @@ class CardBuildRunner:
                         error_message=str(exc),
                     )
                 )
+                _append_prediction(
+                    predictions_path,
+                    {
+                        "job_id": resolved_job_id,
+                        "target_key": target_key,
+                        "skill_id": skill_id,
+                        "heading_path": heading_path,
+                        "outcome": "failed",
+                        "error_message": str(exc),
+                    },
+                )
                 continue
 
             item_cost = float(result.get("cost_usd", 0.0))
@@ -235,6 +260,18 @@ class CardBuildRunner:
             else:
                 cards_dropped += 1
 
+            drop_reason = str(result.get("drop_reason") or result.get("skip_reason") or "")
+            nugget_verdicts = [
+                {
+                    "verdict": n["verdict"],
+                    "probe_ok": bool(n.get("probe_verified", True)),
+                    "diagnose_ok": bool(n.get("diagnose_verified", True)),
+                    "term_overlap_ok": bool(n.get("term_overlap_ok", False)),
+                    "reason": str(n.get("reason", "")),
+                }
+                for n in result.get("verified_nuggets", [])
+            ]
+
             await self._job_repo.upsert_item(
                 BuildJobItem(
                     item_id=f"item_{uuid.uuid4().hex[:12]}",
@@ -245,8 +282,23 @@ class CardBuildRunner:
                         "outcome": outcome,
                         "cost_usd": f"{item_cost:.6f}",
                         "skip_reason": str(result.get("skip_reason") or ""),
+                        "drop_reason": drop_reason,
+                        "nugget_verdicts": json.dumps(nugget_verdicts, ensure_ascii=False),
                     },
                 )
+            )
+            _append_prediction(
+                predictions_path,
+                {
+                    "job_id": resolved_job_id,
+                    "target_key": target_key,
+                    "skill_id": skill_id,
+                    "heading_path": heading_path,
+                    "outcome": outcome,
+                    "cost_usd": round(item_cost, 6),
+                    "drop_reason": drop_reason,
+                    "nugget_verdicts": nugget_verdicts,
+                },
             )
             completed_keys.add(target_key)
 
