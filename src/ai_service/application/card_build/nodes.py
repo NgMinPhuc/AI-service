@@ -6,6 +6,7 @@ import math
 import re
 import uuid
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -157,11 +158,13 @@ def plan_targets(
     cards_per_skill: int = 5,
     target_tier: int = 1,
     target_split: str | None = None,
+    exclude_targets: AbstractSet[tuple[str, str]] = frozenset(),
 ) -> list[tuple[str, str]]:
     """Select missing (skill_id, heading_path) targets for tier B and split.
 
     Prefers distinct headings at depth <= 3 (deduped by first 3 segments) before
     falling back to deeper headings that share a 3-segment prefix.
+    Skips any (skill_id, heading) pair present in `exclude_targets`.
     """
     targets: list[tuple[str, str]] = []
     for skill_id, chunks in skill_chunks.items():
@@ -175,6 +178,8 @@ def plan_targets(
             if chunk.tier != target_tier or not _matches_split(chunk.split, target_split):
                 continue
             heading = chunk.heading_path.strip() or skill_id
+            if (skill_id, heading) in exclude_targets:
+                continue
             if heading in seen_headings:
                 continue
             seen_headings.add(heading)

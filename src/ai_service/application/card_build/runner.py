@@ -61,6 +61,14 @@ def make_target_key(skill_id: str, heading_path: str) -> str:
     return f"{skill_id}::{heading_path}"
 
 
+def parse_target_key(target_key: str) -> tuple[str, str] | None:
+    """Parse a build_job_items target_key back into (skill_id, heading_path)."""
+    if "::" not in target_key:
+        return None
+    skill_id, heading_path = target_key.split("::", 1)
+    return (skill_id, heading_path)
+
+
 def _append_prediction(predictions_path: Path | None, record: dict[str, Any]) -> None:
     """Append a single item record to predictions.jsonl immediately as it finishes."""
     if predictions_path is None:

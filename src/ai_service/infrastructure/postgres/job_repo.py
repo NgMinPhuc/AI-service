@@ -183,6 +183,15 @@ class PostgresJobRepository:
                 )
             return items
 
+    async def list_all_target_keys(self) -> set[str]:
+        async with (
+            await psycopg.AsyncConnection.connect(self._database_url) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute("SELECT DISTINCT target_key FROM build_job_items")
+            rows = await cur.fetchall()
+            return {str(row[0]) for row in rows if row[0]}
+
 
 class InMemoryJobRepository:
     """In-memory JobRepository for unit tests and local dry runs."""
@@ -209,3 +218,6 @@ class InMemoryJobRepository:
             (it for (jid, _), it in self._items.items() if jid == job_id),
             key=lambda it: it.target_key,
         )
+
+    async def list_all_target_keys(self) -> set[str]:
+        return {item.target_key for item in self._items.values()}
