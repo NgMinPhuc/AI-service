@@ -201,15 +201,18 @@ class BedrockVerifierClient:
                 TurnCost(model_id=self._model_id),
             )
 
-        nugget_items = [
-            {
+        nugget_items: list[dict[str, Any]] = []
+        for idx, n in enumerate(nuggets):
+            item: dict[str, Any] = {
                 "index": idx,
                 "text": str(n.get("text", "")),
                 "probe_question": str(n.get("probe_question", "")),
                 "diagnose_question": str(n.get("diagnose_question", "")),
             }
-            for idx, n in enumerate(nuggets)
-        ]
+            quote = str(n.get("evidence_quote", "")).strip()
+            if quote:
+                item["evidence_quote"] = quote
+            nugget_items.append(item)
         payload = json.dumps(
             {
                 "question": question,

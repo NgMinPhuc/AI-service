@@ -49,11 +49,15 @@ class Settings(BaseSettings):
         alias="MIGRATIONS_DIR",
     )
 
-    # AWS Bedrock models (L1/L2 unified Haiku, L3 gpt-oss-120b verifier, Rerank, Guardrails)
+    # AWS Bedrock models (L1 Haiku, L2 DeepSeek V3.2, L3 gpt-oss-120b verifier, Rerank, Guardrails)
     aws_region: str = Field(default="ap-southeast-2", alias="AWS_REGION")
     claude_fast_model_id: str = Field(
         default="global.anthropic.claude-haiku-4-5-20251001-v1:0",
-        validation_alias=AliasChoices("CLAUDE_FAST_MODEL_ID", "L1_MODEL_ID", "L2_MODEL_ID"),
+        validation_alias=AliasChoices("CLAUDE_FAST_MODEL_ID", "L1_MODEL_ID"),
+    )
+    card_draft_model_id: str = Field(
+        default="deepseek.v3.2",
+        validation_alias=AliasChoices("CARD_DRAFT_MODEL_ID", "L2_MODEL_ID"),
     )
     l3_model_id: str = Field(
         default="openai.gpt-oss-120b-1:0",
@@ -134,7 +138,7 @@ class Settings(BaseSettings):
 
     @property
     def l2_model_id(self) -> str:
-        return self.claude_fast_model_id
+        return self.card_draft_model_id
 
     @property
     def verifier_model_id(self) -> str:
@@ -148,6 +152,7 @@ class Settings(BaseSettings):
             )
         for field_name, model_id in (
             ("CLAUDE_FAST_MODEL_ID", self.claude_fast_model_id),
+            ("CARD_DRAFT_MODEL_ID", self.card_draft_model_id),
             ("L3_MODEL_ID", self.l3_model_id),
         ):
             lower = model_id.strip().lower()

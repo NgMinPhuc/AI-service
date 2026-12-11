@@ -200,7 +200,7 @@ class BedrockClaudeClient:
         *,
         region_name: str = "ap-southeast-2",
         l1_model_id: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0",
-        l2_model_id: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+        l2_model_id: str = "deepseek.v3.2",
         pricing: dict[str, ModelPrice] | None = None,
         cost_tracker: CostTracker | None = None,
         boto_client: Any | None = None,
@@ -316,16 +316,16 @@ class BedrockClaudeClient:
                 _msgs: list[dict[str, Any]] = messages,
                 _tc: dict[str, Any] = tool_config,
             ) -> dict[str, Any]:
-                return dict(
-                    self._client.converse(
-                        modelId=model_id,
-                        system=[{"text": system_prompt}],
-                        messages=_msgs,
-                        toolConfig=_tc,
-                        inferenceConfig={"maxTokens": max_tokens},
-                        additionalModelRequestFields={"thinking": {"type": "disabled"}},
-                    )
-                )
+                kwargs: dict[str, Any] = {
+                    "modelId": model_id,
+                    "system": [{"text": system_prompt}],
+                    "messages": _msgs,
+                    "toolConfig": _tc,
+                    "inferenceConfig": {"maxTokens": max_tokens},
+                }
+                if "anthropic" in model_id.lower():
+                    kwargs["additionalModelRequestFields"] = {"thinking": {"type": "disabled"}}
+                return dict(self._client.converse(**kwargs))
 
             started = time.monotonic()
             response = await run_with_deadline_retry(
@@ -663,19 +663,19 @@ class BedrockClaudeClient:
             await self._cost_tracker.check_budget(estimated_cost_usd=est_cost, job_id=job_id)
 
         def _invoke() -> dict[str, Any]:
-            return dict(
-                self._client.converse(
-                    modelId=model_id,
-                    system=[{"text": system_prompt}],
-                    messages=[{"role": "user", "content": [{"text": user_prompt}]}],
-                    toolConfig={
-                        "tools": [tool_spec],
-                        "toolChoice": {"tool": {"name": tool_name}},
-                    },
-                    inferenceConfig={"maxTokens": max_tokens},
-                    additionalModelRequestFields={"thinking": {"type": "disabled"}},
-                )
-            )
+            kwargs: dict[str, Any] = {
+                "modelId": model_id,
+                "system": [{"text": system_prompt}],
+                "messages": [{"role": "user", "content": [{"text": user_prompt}]}],
+                "toolConfig": {
+                    "tools": [tool_spec],
+                    "toolChoice": {"tool": {"name": tool_name}},
+                },
+                "inferenceConfig": {"maxTokens": max_tokens},
+            }
+            if "anthropic" in model_id.lower():
+                kwargs["additionalModelRequestFields"] = {"thinking": {"type": "disabled"}}
+            return dict(self._client.converse(**kwargs))
 
         started = time.monotonic()
         response = await run_with_deadline_retry(
