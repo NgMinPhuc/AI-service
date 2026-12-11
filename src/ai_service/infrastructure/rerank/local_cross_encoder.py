@@ -42,6 +42,7 @@ class LocalCrossEncoderReranker:
         self._device = device
         self._model: Any = model
         self._load_lock = threading.Lock()
+        self._infer_lock = threading.Lock()
 
     @property
     def model_path(self) -> str:
@@ -77,11 +78,12 @@ class LocalCrossEncoderReranker:
         self.load()
         pairs = [(query, text) for text in texts]
         started = time.monotonic()
-        raw_scores = self._model.predict(
-            pairs,
-            batch_size=self._batch_size,
-            show_progress_bar=False,
-        )
+        with self._infer_lock:
+            raw_scores = self._model.predict(
+                pairs,
+                batch_size=self._batch_size,
+                show_progress_bar=False,
+            )
         scores = [_sigmoid(float(val)) for val in raw_scores]
         latency_ms = int((time.monotonic() - started) * 1000)
         logger.info(

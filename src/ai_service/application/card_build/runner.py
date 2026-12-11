@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from dataclasses import dataclass
@@ -92,6 +93,7 @@ class CardBuildRunner:
         max_budget_usd: float | None = None,
         cards_per_skill: int | None = None,
         predictions_path: Path | None = None,
+        concurrency: int = 1,
     ) -> CardBuildReport:
         budget_limit = (
             self._deps.config.max_budget_usd if max_budget_usd is None else max_budget_usd
@@ -166,148 +168,171 @@ class CardBuildRunner:
         budget_exceeded = False
         budget_error_reason = ""
 
-        for skill_id, heading_path in targets:
+        effective_concurrency = max(1, concurrency)
+        sem = asyncio.Semaphore(effective_concurrency)
+        state_lock = asyncio.Lock()
+
+        async def _process_target(skill_id: str, heading_path: str) -> None:
+            nonlocal accumulated_cost, cards_created, cards_verified, processed, failed
+            nonlocal skipped_resumed, cards_merged, cards_dropped, items_skipped_weak
+            nonlocal total_nuggets, budget_exceeded, budget_error_reason
+
             target_key = make_target_key(skill_id, heading_path)
-            if target_key in completed_keys:
-                skipped_resumed += 1
-                continue
+            async with sem:
+                async with state_lock:
+                    if budget_exceeded:
+                        return
+                    if target_key in completed_keys:
+                        skipped_resumed += 1
+                        return
+                    if skill_counts.get(skill_id, 0) >= effective_cards_per_skill:
+                        await self._job_repo.upsert_item(
+                            BuildJobItem(
+                                item_id=f"item_{uuid.uuid4().hex[:12]}",
+                                job_id=resolved_job_id,
+                                target_key=target_key,
+                                status=BuildJobStatus.COMPLETED,
+                                metadata={"outcome": "skill_cap_reached"},
+                            )
+                        )
+                        completed_keys.add(target_key)
+                        return
+                    if accumulated_cost >= budget_limit:
+                        budget_exceeded = True
+                        budget_error_reason = (
+                            f"Budget exceeded: ${accumulated_cost:.4f} >= ${budget_limit:.4f}"
+                        )
+                        return
 
-            if skill_counts.get(skill_id, 0) >= effective_cards_per_skill:
-                await self._job_repo.upsert_item(
-                    BuildJobItem(
-                        item_id=f"item_{uuid.uuid4().hex[:12]}",
-                        job_id=resolved_job_id,
-                        target_key=target_key,
-                        status=BuildJobStatus.COMPLETED,
-                        metadata={"outcome": "skill_cap_reached"},
-                    )
-                )
-                completed_keys.add(target_key)
-                continue
-
-            if accumulated_cost >= budget_limit:
-                budget_exceeded = True
-                budget_error_reason = (
-                    f"Budget exceeded: ${accumulated_cost:.4f} >= ${budget_limit:.4f}"
-                )
-                break
-
-            initial_state: CardBuildState = {
-                "skill_id": skill_id,
-                "heading_path": heading_path,
-                "tier": self._deps.config.target_tier,
-                "split": self._deps.config.target_split,
-                "target_main_cards_per_skill": effective_cards_per_skill,
-            }
-
-            try:
-                result: CardBuildState = await self._graph.ainvoke(initial_state)
-            except BudgetExceededError as exc:
-                failed += 1
-                budget_exceeded = True
-                budget_error_reason = f"Budget exceeded: {exc}" if str(exc) else "Budget exceeded"
-                await self._job_repo.upsert_item(
-                    BuildJobItem(
-                        item_id=f"item_{uuid.uuid4().hex[:12]}",
-                        job_id=resolved_job_id,
-                        target_key=target_key,
-                        status=BuildJobStatus.FAILED,
-                        error_message=budget_error_reason,
-                    )
-                )
-                break
-            except Exception as exc:
-                failed += 1
-                await self._job_repo.upsert_item(
-                    BuildJobItem(
-                        item_id=f"item_{uuid.uuid4().hex[:12]}",
-                        job_id=resolved_job_id,
-                        target_key=target_key,
-                        status=BuildJobStatus.FAILED,
-                        error_message=str(exc),
-                    )
-                )
-                _append_prediction(
-                    predictions_path,
-                    {
-                        "job_id": resolved_job_id,
-                        "target_key": target_key,
-                        "skill_id": skill_id,
-                        "heading_path": heading_path,
-                        "outcome": "failed",
-                        "error_message": str(exc),
-                    },
-                )
-                continue
-
-            item_cost = float(result.get("cost_usd", 0.0))
-            accumulated_cost += item_cost
-            processed += 1
-            outcome = str(result.get("status", "dropped"))
-
-            if outcome == "stored":
-                cards_created += 1
-                cards_verified += 1
-                skill_counts[skill_id] = skill_counts.get(skill_id, 0) + 1
-                stored = result.get("stored_cards") or []
-                total_nuggets += sum(
-                    len(c.nuggets) for c in stored if c.kind == CardKind.MAIN
-                )
-            elif outcome == "merged":
-                cards_merged += 1
-            elif outcome == "skipped":
-                items_skipped_weak += 1
-            else:
-                cards_dropped += 1
-
-            drop_reason = str(result.get("drop_reason") or result.get("skip_reason") or "")
-            nugget_verdicts = [
-                {
-                    "verdict": n["verdict"],
-                    "probe_ok": bool(n.get("probe_verified", True)),
-                    "diagnose_ok": bool(n.get("diagnose_verified", True)),
-                    "term_overlap_ok": bool(n.get("term_overlap_ok", False)),
-                    "reason": str(n.get("reason", "")),
-                }
-                for n in result.get("verified_nuggets", [])
-            ]
-
-            await self._job_repo.upsert_item(
-                BuildJobItem(
-                    item_id=f"item_{uuid.uuid4().hex[:12]}",
-                    job_id=resolved_job_id,
-                    target_key=target_key,
-                    status=BuildJobStatus.COMPLETED,
-                    metadata={
-                        "outcome": outcome,
-                        "cost_usd": f"{item_cost:.6f}",
-                        "skip_reason": str(result.get("skip_reason") or ""),
-                        "drop_reason": drop_reason,
-                        "nugget_verdicts": json.dumps(nugget_verdicts, ensure_ascii=False),
-                    },
-                )
-            )
-            _append_prediction(
-                predictions_path,
-                {
-                    "job_id": resolved_job_id,
-                    "target_key": target_key,
+                initial_state: CardBuildState = {
                     "skill_id": skill_id,
                     "heading_path": heading_path,
-                    "outcome": outcome,
-                    "cost_usd": round(item_cost, 6),
-                    "drop_reason": drop_reason,
-                    "nugget_verdicts": nugget_verdicts,
-                },
-            )
-            completed_keys.add(target_key)
+                    "tier": self._deps.config.target_tier,
+                    "split": self._deps.config.target_split,
+                    "target_main_cards_per_skill": effective_cards_per_skill,
+                }
 
-            if accumulated_cost >= budget_limit:
-                budget_exceeded = True
-                budget_error_reason = (
-                    f"Budget exceeded: ${accumulated_cost:.4f} >= ${budget_limit:.4f}"
-                )
-                break
+                try:
+                    result: CardBuildState = await self._graph.ainvoke(initial_state)
+                except BudgetExceededError as exc:
+                    async with state_lock:
+                        failed += 1
+                        budget_exceeded = True
+                        budget_error_reason = (
+                            f"Budget exceeded: {exc}" if str(exc) else "Budget exceeded"
+                        )
+                        await self._job_repo.upsert_item(
+                            BuildJobItem(
+                                item_id=f"item_{uuid.uuid4().hex[:12]}",
+                                job_id=resolved_job_id,
+                                target_key=target_key,
+                                status=BuildJobStatus.FAILED,
+                                error_message=budget_error_reason,
+                            )
+                        )
+                    return
+                except Exception as exc:
+                    async with state_lock:
+                        failed += 1
+                        await self._job_repo.upsert_item(
+                            BuildJobItem(
+                                item_id=f"item_{uuid.uuid4().hex[:12]}",
+                                job_id=resolved_job_id,
+                                target_key=target_key,
+                                status=BuildJobStatus.FAILED,
+                                error_message=str(exc),
+                            )
+                        )
+                        _append_prediction(
+                            predictions_path,
+                            {
+                                "job_id": resolved_job_id,
+                                "target_key": target_key,
+                                "skill_id": skill_id,
+                                "heading_path": heading_path,
+                                "outcome": "failed",
+                                "error_message": str(exc),
+                            },
+                        )
+                    return
+
+                item_cost = float(result.get("cost_usd", 0.0))
+                outcome = str(result.get("status", "dropped"))
+                drop_reason = str(result.get("drop_reason") or result.get("skip_reason") or "")
+                nugget_verdicts = [
+                    {
+                        "verdict": n["verdict"],
+                        "probe_ok": bool(n.get("probe_verified", True)),
+                        "diagnose_ok": bool(n.get("diagnose_verified", True)),
+                        "term_overlap_ok": bool(n.get("term_overlap_ok", False)),
+                        "reason": str(n.get("reason", "")),
+                    }
+                    for n in result.get("verified_nuggets", [])
+                ]
+
+                async with state_lock:
+                    accumulated_cost += item_cost
+                    processed += 1
+                    if outcome == "stored":
+                        cards_created += 1
+                        cards_verified += 1
+                        skill_counts[skill_id] = skill_counts.get(skill_id, 0) + 1
+                        stored = result.get("stored_cards") or []
+                        total_nuggets += sum(
+                            len(c.nuggets) for c in stored if c.kind == CardKind.MAIN
+                        )
+                    elif outcome == "merged":
+                        cards_merged += 1
+                    elif outcome == "skipped":
+                        items_skipped_weak += 1
+                    else:
+                        cards_dropped += 1
+
+                    await self._job_repo.upsert_item(
+                        BuildJobItem(
+                            item_id=f"item_{uuid.uuid4().hex[:12]}",
+                            job_id=resolved_job_id,
+                            target_key=target_key,
+                            status=BuildJobStatus.COMPLETED,
+                            metadata={
+                                "outcome": outcome,
+                                "cost_usd": f"{item_cost:.6f}",
+                                "skip_reason": str(result.get("skip_reason") or ""),
+                                "drop_reason": drop_reason,
+                                "nugget_verdicts": json.dumps(
+                                    nugget_verdicts, ensure_ascii=False
+                                ),
+                            },
+                        )
+                    )
+                    _append_prediction(
+                        predictions_path,
+                        {
+                            "job_id": resolved_job_id,
+                            "target_key": target_key,
+                            "skill_id": skill_id,
+                            "heading_path": heading_path,
+                            "outcome": outcome,
+                            "cost_usd": round(item_cost, 6),
+                            "drop_reason": drop_reason,
+                            "nugget_verdicts": nugget_verdicts,
+                        },
+                    )
+                    completed_keys.add(target_key)
+
+                    if accumulated_cost >= budget_limit:
+                        budget_exceeded = True
+                        budget_error_reason = (
+                            f"Budget exceeded: ${accumulated_cost:.4f} >= ${budget_limit:.4f}"
+                        )
+
+        if effective_concurrency == 1:
+            for skill_id, heading_path in targets:
+                await _process_target(skill_id, heading_path)
+                if budget_exceeded:
+                    break
+        else:
+            await asyncio.gather(*(_process_target(s, h) for s, h in targets))
 
         final_status = BuildJobStatus.FAILED if budget_exceeded else BuildJobStatus.COMPLETED
         error_msg = budget_error_reason if budget_exceeded else ""
