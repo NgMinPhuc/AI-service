@@ -47,11 +47,31 @@ def test_fakes_rejected_outside_dev(env: str, flag: str) -> None:
         Settings(_env_file=None, APP_ENV=env, **{flag: True})  # type: ignore[call-arg]
 
 
-def test_claude_fast_model_unifies_l1_and_l2() -> None:
+def test_l1_haiku_and_l2_deepseek_defaults() -> None:
     cfg = Settings(_env_file=None, APP_ENV="dev")  # type: ignore[call-arg]
     assert cfg.claude_fast_model_id == "global.anthropic.claude-haiku-4-5-20251001-v1:0"
-    assert cfg.l1_model_id == cfg.claude_fast_model_id
-    assert cfg.l2_model_id == cfg.claude_fast_model_id
+    assert cfg.l1_model_id == "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+    assert cfg.card_draft_model_id == "deepseek.v3.2"
+    assert cfg.l2_model_id == "deepseek.v3.2"
+
+
+def test_card_draft_model_id_aliases() -> None:
+    cfg1 = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        APP_ENV="dev",
+        CARD_DRAFT_MODEL_ID="deepseek.v3.2",
+    )
+    assert cfg1.l2_model_id == "deepseek.v3.2"
+    assert cfg1.l1_model_id == "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+
+    cfg2 = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        APP_ENV="dev",
+        L2_MODEL_ID="qwen.qwen3-235b-a22b-2507-v1:0",
+    )
+    assert cfg2.card_draft_model_id == "qwen.qwen3-235b-a22b-2507-v1:0"
+    assert cfg2.l2_model_id == "qwen.qwen3-235b-a22b-2507-v1:0"
+    assert cfg2.l1_model_id == "global.anthropic.claude-haiku-4-5-20251001-v1:0"
 
 
 @pytest.mark.parametrize("region", ["us-east-1", "eu-west-1", "ap-southeast-1"])
@@ -65,6 +85,8 @@ def test_non_sydney_region_rejected(region: str) -> None:
     [
         ("CLAUDE_FAST_MODEL_ID", "us.anthropic.claude-haiku-4-5-20251001-v1:0"),
         ("CLAUDE_FAST_MODEL_ID", "eu.anthropic.claude-haiku-4-5-20251001-v1:0"),
+        ("CARD_DRAFT_MODEL_ID", "us.deepseek.v3.2"),
+        ("CARD_DRAFT_MODEL_ID", "eu.deepseek.v3.2"),
         ("L3_MODEL_ID", "us.openai.gpt-oss-120b-1:0"),
         ("L3_MODEL_ID", "eu.openai.gpt-oss-120b-1:0"),
     ],
