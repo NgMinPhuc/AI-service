@@ -69,6 +69,7 @@ class CardBuildState(TypedDict, total=False):
 
     # Retrieval outputs
     chunks: list[Chunk]
+    retrieval_heading: str
     expansion_stage: int
     top_score: float
     skip_reason: str | None
