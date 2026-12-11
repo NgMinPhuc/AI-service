@@ -18,6 +18,11 @@ class RerankProvider(StrEnum):
     FAKE = "fake"
 
 
+# Tokyo (original deployment, Amazon Rerank) and Sydney (new account is SCP-locked there,
+# self-hosted rerank, ADR-0008). Other regions lack the model set we rely on.
+ALLOWED_AWS_REGIONS = frozenset({"ap-northeast-1", "ap-southeast-2"})
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -131,8 +136,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_bedrock_region_and_profiles(self) -> Settings:
-        if self.aws_region.strip() != "ap-northeast-1":
-            raise ValueError(f"AWS_REGION must be 'ap-northeast-1', got {self.aws_region!r}")
+        if self.aws_region.strip() not in ALLOWED_AWS_REGIONS:
+            raise ValueError(
+                f"AWS_REGION must be one of {sorted(ALLOWED_AWS_REGIONS)}, got {self.aws_region!r}"
+            )
         for field_name, model_id in (
             ("CLAUDE_FAST_MODEL_ID", self.claude_fast_model_id),
             ("L3_MODEL_ID", self.l3_model_id),
@@ -141,7 +148,7 @@ class Settings(BaseSettings):
             if lower.startswith(("us.", "eu.")):
                 raise ValueError(
                     f"{field_name}={model_id!r} uses a forbidden cross-region prefix "
-                    "(only jp., apac., global., or bare ap-northeast-1 model IDs are allowed)"
+                    "(only jp., au., apac., global., or bare in-region model IDs are allowed)"
                 )
         return self
 
