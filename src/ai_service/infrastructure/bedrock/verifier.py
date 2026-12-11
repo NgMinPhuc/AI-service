@@ -157,7 +157,7 @@ class BedrockVerifierClient:
         boto_client: Any | None = None,
         max_attempts: int = 3,
         max_delay_seconds: float = 4.0,
-        max_tokens: int = 1024,
+        max_tokens: int = 4096,
     ) -> None:
         assert_non_claude_model(model_id)
         self._region_name = region_name
@@ -219,6 +219,9 @@ class BedrockVerifierClient:
             ensure_ascii=False,
         )
 
+        current_max_tokens = self._max_tokens
+        doubled_for_max_tokens = False
+
         def _invoke() -> dict[str, Any]:
             return dict(
                 self._client.converse(
@@ -229,7 +232,7 @@ class BedrockVerifierClient:
                         "tools": [_VERIFY_CARD_TOOL],
                         "toolChoice": {"tool": {"name": "emit_card_verification"}},
                     },
-                    inferenceConfig={"maxTokens": self._max_tokens},
+                    inferenceConfig={"maxTokens": current_max_tokens},
                 )
             )
 
@@ -240,7 +243,10 @@ class BedrockVerifierClient:
         parsed: list[dict[str, Any]] | None = None
         last_error = "missing emit_card_verification tool output"
 
-        for attempt in range(max(1, self._max_attempts)):
+        attempt = 0
+        max_parse_attempts = max(1, self._max_attempts)
+        while attempt < max_parse_attempts:
+            attempt += 1
             if self._cost_tracker is not None:
                 est_in = max(1, (len(_SYSTEM_PROMPT) + len(payload)) // 4)
                 est_cost = estimate_token_cost_usd(
@@ -285,18 +291,29 @@ class BedrockVerifierClient:
                     )
                 )
 
+            stop_reason = str(response.get("stopReason", ""))
             parsed, err = _extract_card_results(response, expected_count=len(nuggets))
             if parsed is not None:
                 break
-            last_error = err or "malformed verifier output"
+            last_error = (
+                f"{err or 'malformed verifier output'} "
+                f"(stopReason={stop_reason or 'unknown'})"
+            )
             logger.warning(
                 "bedrock_verifier_malformed_output",
                 extra={
                     "model_id": self._model_id,
-                    "attempt": attempt + 1,
+                    "attempt": attempt,
+                    "stop_reason": stop_reason,
+                    "max_tokens": current_max_tokens,
                     "error": last_error,
                 },
             )
+            if stop_reason == "max_tokens" and not doubled_for_max_tokens:
+                doubled_for_max_tokens = True
+                current_max_tokens = self._max_tokens * 2
+                if attempt >= max_parse_attempts:
+                    max_parse_attempts = attempt + 1
 
         if parsed is None:
             logger.error(
@@ -350,6 +367,8 @@ def _extract_card_results(
     content = response.get("output", {}).get("message", {}).get("content", [])
     tool_input: Any = None
     for block in content:
+        if not isinstance(block, dict) or "reasoningContent" in block:
+            continue
         tool_use = block.get("toolUse")
         if isinstance(tool_use, dict) and tool_use.get("name") == "emit_card_verification":
             tool_input = tool_use.get("input")
