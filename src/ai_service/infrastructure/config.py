@@ -18,9 +18,8 @@ class RerankProvider(StrEnum):
     FAKE = "fake"
 
 
-# Tokyo (original deployment, Amazon Rerank) and Sydney (new account is SCP-locked there,
-# self-hosted rerank, ADR-0008). Other regions lack the model set we rely on.
-ALLOWED_AWS_REGIONS = frozenset({"ap-northeast-1", "ap-southeast-2"})
+# Sydney deployment (SCP-locked to ap-southeast-2, self-hosted rerank, ADR-0008).
+ALLOWED_AWS_REGIONS = frozenset({"ap-southeast-2"})
 
 
 class Settings(BaseSettings):
@@ -51,7 +50,7 @@ class Settings(BaseSettings):
     )
 
     # AWS Bedrock models (L1/L2 unified Haiku, L3 gpt-oss-120b verifier, Rerank, Guardrails)
-    aws_region: str = Field(default="ap-northeast-1", alias="AWS_REGION")
+    aws_region: str = Field(default="ap-southeast-2", alias="AWS_REGION")
     claude_fast_model_id: str = Field(
         default="global.anthropic.claude-haiku-4-5-20251001-v1:0",
         validation_alias=AliasChoices("CLAUDE_FAST_MODEL_ID", "L1_MODEL_ID", "L2_MODEL_ID"),
@@ -152,10 +151,10 @@ class Settings(BaseSettings):
             ("L3_MODEL_ID", self.l3_model_id),
         ):
             lower = model_id.strip().lower()
-            if lower.startswith(("us.", "eu.")):
+            if lower.startswith(("us.", "eu.", "jp.")):
                 raise ValueError(
                     f"{field_name}={model_id!r} uses a forbidden cross-region prefix "
-                    "(only jp., au., apac., global., or bare in-region model IDs are allowed)"
+                    "(only au., apac., global., or bare in-region model IDs are allowed)"
                 )
         return self
 

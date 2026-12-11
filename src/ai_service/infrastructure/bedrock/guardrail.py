@@ -27,7 +27,7 @@ class BedrockGuardrailClient:
     def __init__(
         self,
         *,
-        region_name: str = "ap-northeast-1",
+        region_name: str = "ap-southeast-2",
         guardrail_id: str,
         guardrail_version: str = "1",
         pricing: dict[str, ModelPrice] | None = None,

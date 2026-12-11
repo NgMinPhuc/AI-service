@@ -19,7 +19,7 @@ from ai_service.infrastructure.embedding.parity import verify_kaggle_parity
 from ai_service.infrastructure.postgres.kb_loader import load_kb_to_postgres
 
 # Offline card build is not latency-bound, but new accounts get low, non-adjustable
-# Bedrock RPM (Nova Pro 25, Haiku 10). Back off longer on throttling instead of failing items.
+# Bedrock RPM (gpt-oss-120b 100, Haiku 10). Back off longer on throttling instead of failing items.
 OFFLINE_BEDROCK_MAX_ATTEMPTS = 8
 OFFLINE_BEDROCK_MAX_DELAY_SECONDS = 30.0
 

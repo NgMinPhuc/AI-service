@@ -206,7 +206,7 @@ async def test_fake_repositories() -> None:
 async def test_fake_trace_repo_stores_full_usage_columns() -> None:
     repo = FakeTraceRepository()
     await repo.record_llm_usage(
-        model_id="amazon.nova-pro-v1:0",
+        model_id="openai.gpt-oss-120b-1:0",
         cost=TurnCost(
             prompt_tokens=50,
             completion_tokens=10,
@@ -223,7 +223,7 @@ async def test_fake_trace_repo_stores_full_usage_columns() -> None:
     assert repo.usage_records[0] == {
         "call_id": "call-1",
         "kind": "L3",
-        "model_id": "amazon.nova-pro-v1:0",
+        "model_id": "openai.gpt-oss-120b-1:0",
         "prompt_tokens": 50,
         "completion_tokens": 10,
         "estimated_cost_usd": 0.001,
