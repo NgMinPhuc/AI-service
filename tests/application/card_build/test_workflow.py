@@ -1199,3 +1199,52 @@ def test_plan_targets_dedupes_by_first_three_segments_before_fallback() -> None:
         "hadoop > HDFS > Architecture",
         "hadoop > WebHDFS > Ops > Delete",
     ]
+
+
+@pytest.mark.asyncio
+async def test_runner_concurrency_4_matches_sequential_metrics(tmp_path: Path) -> None:
+    c1 = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative multitasking. "
+        "Coroutines yield control at await expressions. Tasks wrap coroutines.",
+    )
+    c2 = _aux_chunk("c2")
+    targets = [
+        ("python", f"Python > Topic {i}")
+        for i in range(6)
+    ]
+
+    async def _run_with(concurrency: int, job_id: str) -> tuple[Any, list[Any]]:
+        job_repo = InMemoryJobRepository()
+        bank = InMemoryCardBank()
+        deps = CardBuildDeps(
+            retriever=FakeRetriever(scoped_chunks=[c1, c2]),
+            reranker=None,
+            llm=ScriptedLLM([_good_draft_payload("c1")], cost_per_call=0.02),
+            verifier=ScriptedVerifier(default_verdict=L3Verdict.SUPPORTED, cost_per_call=0.005),
+            embedder=FakeEmbedder(vector=[0.0, 0.0, 0.0, 0.0]),
+            card_bank=bank,
+            config=CardBuildConfig(cards_per_skill=10, max_budget_usd=5.0),
+        )
+        runner = CardBuildRunner(deps, job_repo)
+        report = await runner.run(
+            targets=targets,
+            job_id=job_id,
+            predictions_path=tmp_path / f"{job_id}.jsonl",
+            concurrency=concurrency,
+        )
+        items = await job_repo.list_items(job_id)
+        return report, items
+
+    seq_report, seq_items = await _run_with(1, "job_seq")
+    par_report, par_items = await _run_with(4, "job_par")
+
+    assert par_report.total_targets == seq_report.total_targets == 6
+    assert par_report.processed_targets == seq_report.processed_targets == 6
+    assert par_report.cards_created == seq_report.cards_created == 6
+    assert par_report.cards_verified == seq_report.cards_verified == 6
+    assert par_report.total_nuggets == seq_report.total_nuggets
+    assert par_report.total_cost_usd == pytest.approx(seq_report.total_cost_usd)
+    assert par_report.failed_items == seq_report.failed_items == 0
+    assert {i.target_key for i in par_items} == {i.target_key for i in seq_items}
+    assert len(par_items) == 6
