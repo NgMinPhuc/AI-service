@@ -14,3 +14,7 @@ CLAUDE.local.md
 data/
 processed_data/
 models/
+.env.*
+!.env.example
+*.pem
+*.key

@@ -1,0 +1,22 @@
+{
+  "metrics": {
+    "avg_nuggets_per_card": 3.8462,
+    "budget_exceeded": false,
+    "cards_created": 13,
+    "cards_dropped": 5,
+    "cards_merged": 0,
+    "cards_verified": 13,
+    "cost_per_card_usd": 0.029519,
+    "failed_items": 1,
+    "items_skipped_weak": 0,
+    "job_id": "job_5bee9307d133",
+    "pass_rate": 0.7222,
+    "processed_targets": 18,
+    "skipped_resumed": 0,
+    "status": "completed",
+    "total_cost_usd": 0.38375200000000004,
+    "total_nuggets": 50,
+    "total_targets": 19
+  },
+  "run_id": "card_build_20261207_nogit_9678c728"
+}
