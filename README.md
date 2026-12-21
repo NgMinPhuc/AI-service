@@ -24,7 +24,8 @@ Defaults work for local dev; see `src/ai_service/infrastructure/config.py` for t
 | `DATABASE_URL` | ParadeDB DSN (migrations run automatically on startup) |
 | `IDENTITY_GRPC_ADDR` | Identity-service address for `GetJwks` (default `localhost:8101`) |
 | `AWS_REGION` | `ap-southeast-2` (Sydney; `au.`/`apac.`/`global.` profiles only) |
-| `CLAUDE_FAST_MODEL_ID` / `L3_MODEL_ID` / `RERANK_MODEL_ID` | Bedrock model IDs (defaults: `global.anthropic.claude-haiku-4-5-20251001-v1:0`, `apac.amazon.nova-pro-v1:0`, `amazon.rerank-v1:0`) |
+| `CLAUDE_FAST_MODEL_ID` / `CARD_DRAFT_MODEL_ID` / `L3_MODEL_ID` | Bedrock models L1/L4/L5, L2, L3 (defaults: Haiku 4.5 `global.`, `deepseek.v3.2`, `openai.gpt-oss-120b-1:0`) |
+| `RERANK_PROVIDER` / `RERANK_MODEL_PATH` | `local` (bge-reranker-v2-m3, required in Sydney) or `bedrock` (default) |
 | `BEDROCK_GUARDRAIL_ID` / `BEDROCK_GUARDRAIL_VERSION` | AWS Bedrock Guardrails for G1 input guard |
 | `EMBED_MODEL_PATH` | Local path or HF repo for `Qwen3-Embedding-0.6B` |
 | `EMBED_FAKE` / `LLM_FAKE` / `VERIFIER_FAKE` / `RERANK_FAKE` / `GUARD_FAKE` | Set `true` for offline local dev |
