@@ -105,7 +105,7 @@ class VerifierClient(Protocol):
 
 
 class GuardClient(Protocol):
-    """G1 input guard (code + Jev)."""
+    """G1 input guard (code + Bedrock Guardrails)."""
 
     async def check_input(self, text: str) -> tuple[GuardVerdict, str]: ...
 

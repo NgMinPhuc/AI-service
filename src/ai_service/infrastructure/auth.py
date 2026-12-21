@@ -7,7 +7,6 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from contextvars import ContextVar
 from typing import Any, Protocol
 
 import grpc
@@ -20,8 +19,6 @@ from ai_service.domain.models import AuthContext, Role
 
 logger = logging.getLogger(__name__)
 
-_AUTH_CONTEXT_VAR: ContextVar[AuthContext | None] = ContextVar("ai_auth_context", default=None)
-
 _PUBLIC_METHOD_PREFIXES = (
     "/grpc.health.v1.Health/",
     "/grpc.reflection.v1.ServerReflection/",
@@ -31,13 +28,6 @@ _PUBLIC_METHOD_PREFIXES = (
 _ADMIN_SERVICE_PREFIX = "/ai.AdminService/"
 _SESSION_SERVICE_PREFIX = "/ai.SessionService/"
 _KNOWLEDGE_SERVICE_PREFIX = "/ai.KnowledgeService/"
-
-
-def get_auth_context() -> AuthContext:
-    ctx = _AUTH_CONTEXT_VAR.get()
-    if ctx is None:
-        raise UnauthenticatedError("Missing authentication context")
-    return ctx
 
 
 class JwksProvider(Protocol):
@@ -278,39 +268,6 @@ class AuthServerInterceptor(grpc.aio.ServerInterceptor):  # type: ignore[misc]
             logger.exception("auth_verification_unexpected_error", extra={"method": method})
             return _abort_handler(
                 handler, grpc.StatusCode.UNAUTHENTICATED, "Authentication failed"
-            )
-
-        if handler.unary_unary is not None:
-            orig_unary = handler.unary_unary
-
-            async def wrapped_unary(request: Any, context: grpc.aio.ServicerContext) -> Any:
-                reset_token = _AUTH_CONTEXT_VAR.set(auth_ctx)
-                try:
-                    return await orig_unary(request, context)
-                finally:
-                    _AUTH_CONTEXT_VAR.reset(reset_token)
-
-            return grpc.unary_unary_rpc_method_handler(
-                wrapped_unary,
-                request_deserializer=handler.request_deserializer,
-                response_serializer=handler.response_serializer,
-            )
-
-        if handler.unary_stream is not None:
-            orig_stream = handler.unary_stream
-
-            async def wrapped_stream(request: Any, context: grpc.aio.ServicerContext) -> Any:
-                reset_token = _AUTH_CONTEXT_VAR.set(auth_ctx)
-                try:
-                    async for item in orig_stream(request, context):
-                        yield item
-                finally:
-                    _AUTH_CONTEXT_VAR.reset(reset_token)
-
-            return grpc.unary_stream_rpc_method_handler(
-                wrapped_stream,
-                request_deserializer=handler.request_deserializer,
-                response_serializer=handler.response_serializer,
             )
 
         return handler

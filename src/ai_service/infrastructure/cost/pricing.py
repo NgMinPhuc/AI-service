@@ -47,9 +47,6 @@ DEFAULT_MODEL_PRICING: dict[str, ModelPrice] = {
     "bedrock.guardrail": ModelPrice(
         per_1k_searches_usd=0.75,
     ),
-    "jev.noul": ModelPrice(
-        per_1k_searches_usd=0.5,
-    ),
 }
 
 _FALLBACK_PRICE = ModelPrice(input_per_1k_usd=0.0030, output_per_1k_usd=0.0150)
