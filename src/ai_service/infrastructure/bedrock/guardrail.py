@@ -1,6 +1,6 @@
 """AWS Bedrock Guardrails (`ApplyGuardrail`) adapter for G1 input guard.
 
-Replaces Jev behind the existing `GuardClient` port (ADR-0006, Plan 042).
+Implements the `GuardClient` port (ADR-0006).
 Never logs raw candidate answer text.
 """
 

@@ -104,11 +104,6 @@ class Settings(BaseSettings):
     # Daily LLM cost ceiling (USD, enforced per UTC day)
     llm_daily_budget_usd: float = Field(default=10.0, alias="LLM_DAILY_BUDGET_USD", ge=0.0)
 
-    # Jev (G1 input guard)
-    jev_api_url: str = Field(default="", alias="JEV_API_URL")
-    jev_api_key: str = Field(default="", alias="JEV_API_KEY")
-    jev_timeout_seconds: float = Field(default=15.0, alias="JEV_TIMEOUT_SECONDS", gt=0.0)
-
     # Deterministic fake adapters (only allowed when APP_ENV == "dev")
     embed_fake: bool = Field(default=False, alias="EMBED_FAKE")
     llm_fake: bool = Field(default=False, alias="LLM_FAKE")
