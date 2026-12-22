@@ -20,6 +20,7 @@ from ai_service.application.card_build import (
 )
 from ai_service.application.card_build.nodes import (
     node_plan,
+    node_retrieve,
     node_revise,
     node_verify,
 )
@@ -102,6 +103,7 @@ class ScriptedLLM:
     responses: list[dict[str, Any]]
     cost_per_call: float = 0.02
     calls: int = 0
+    prompts: list[str] = field(default_factory=list)
 
     async def generate_json(
         self,
@@ -111,7 +113,8 @@ class ScriptedLLM:
         model_id: str,
         max_tokens: int = 1024,
     ) -> tuple[dict[str, Any], TurnCost]:
-        _ = (system_prompt, user_prompt, max_tokens)
+        _ = (system_prompt, max_tokens)
+        self.prompts.append(user_prompt)
         idx = min(self.calls, len(self.responses) - 1)
         self.calls += 1
         return self.responses[idx], TurnCost(
@@ -126,31 +129,73 @@ class ScriptedLLM:
 class ScriptedVerifier:
     verdict_by_substring: dict[str, L3Verdict] = field(default_factory=dict)
     default_verdict: L3Verdict = L3Verdict.SUPPORTED
+    probe_ok_by_substring: dict[str, bool] = field(default_factory=dict)
+    diagnose_ok_by_substring: dict[str, bool] = field(default_factory=dict)
+    reason_by_substring: dict[str, str] = field(default_factory=dict)
     cost_per_call: float = 0.005
     calls: int = 0
 
-    async def verify_nugget(
+    async def verify_card(
         self,
         *,
-        nugget_text: str,
-        evidence_texts: list[str],
-    ) -> tuple[L3Verdict, TurnCost]:
-        _ = evidence_texts
+        question: str,
+        nuggets: list[dict[str, Any]],
+        evidence: list[str],
+    ) -> tuple[list[dict[str, Any]], TurnCost]:
+        _ = (question, evidence)
         self.calls += 1
-        verdict = self.default_verdict
-        for needle, mapped in self.verdict_by_substring.items():
-            if needle in nugget_text:
-                verdict = mapped
-                break
-        return verdict, TurnCost(
+        results: list[dict[str, Any]] = []
+        for nugget in nuggets:
+            text = str(nugget.get("text", ""))
+            verdict = self.default_verdict
+            for needle, mapped in self.verdict_by_substring.items():
+                if needle in text:
+                    verdict = mapped
+                    break
+            probe_ok = True
+            for needle, ok in self.probe_ok_by_substring.items():
+                if needle in text:
+                    probe_ok = ok
+                    break
+            diagnose_ok = True
+            for needle, ok in self.diagnose_ok_by_substring.items():
+                if needle in text:
+                    diagnose_ok = ok
+                    break
+            reason = ""
+            for needle, r in self.reason_by_substring.items():
+                if needle in text:
+                    reason = r
+                    break
+            results.append(
+                {
+                    "verdict": verdict,
+                    "probe_ok": probe_ok,
+                    "diagnose_ok": diagnose_ok,
+                    "reason": reason,
+                    "term_overlap_ok": True,
+                }
+            )
+        return results, TurnCost(
             prompt_tokens=100,
             completion_tokens=20,
             estimated_cost_usd=self.cost_per_call,
-            model_id="fake-l3",
+            model_id="openai.gpt-oss-120b-1:0",
         )
 
 
-def _good_draft_payload(chunk_id: str = "c1") -> dict[str, Any]:
+def _aux_chunk(chunk_id: str = "c_aux", skill: str = "python") -> Chunk:
+    return _make_chunk(
+        chunk_id,
+        "Additional Python asyncio event loop reference context for multi-chunk retrieval.",
+        skill=skill,
+    )
+
+
+def _good_draft_payload(
+    chunk_id: str = "c1",
+    evidence_quote: str = "Python asyncio event loop",
+) -> dict[str, Any]:
     return {
         "question_text": "Explain how Python asyncio event loop schedules coroutines.",
         "difficulty": 3,
@@ -159,6 +204,7 @@ def _good_draft_payload(chunk_id: str = "c1") -> dict[str, Any]:
                 "text": "The asyncio event loop runs single-threaded cooperative multitasking.",
                 "importance": "core",
                 "chunk_ids": [chunk_id],
+                "evidence_quote": evidence_quote,
                 "probe_question": "Why is asyncio cooperative rather than preemptive?",
                 "diagnose_question": "What happens if a coroutine blocks the event loop?",
             },
@@ -166,6 +212,7 @@ def _good_draft_payload(chunk_id: str = "c1") -> dict[str, Any]:
                 "text": "Coroutines yield control back to the event loop at await expressions.",
                 "importance": "core",
                 "chunk_ids": [chunk_id],
+                "evidence_quote": evidence_quote,
                 "probe_question": "What does await do inside a coroutine?",
                 "diagnose_question": "How do you diagnose missing await bugs?",
             },
@@ -173,6 +220,7 @@ def _good_draft_payload(chunk_id: str = "c1") -> dict[str, Any]:
                 "text": "Tasks wrap coroutines to schedule concurrent execution on the event loop.",
                 "importance": "detail",
                 "chunk_ids": [chunk_id],
+                "evidence_quote": evidence_quote,
                 "probe_question": "How does create_task differ from awaiting directly?",
                 "diagnose_question": "What happens to an unawaited task exception?",
             },
@@ -189,7 +237,7 @@ async def test_happy_path_store_main_and_child_cards() -> None:
     )
     bank = InMemoryCardBank()
     deps = CardBuildDeps(
-        retriever=FakeRetriever(scoped_chunks=[chunk]),
+        retriever=FakeRetriever(scoped_chunks=[chunk, _aux_chunk()]),
         reranker=None,
         llm=ScriptedLLM([_good_draft_payload("c1")]),
         verifier=ScriptedVerifier(default_verdict=L3Verdict.SUPPORTED),
@@ -223,7 +271,7 @@ async def test_route_expand_and_revise_on_unsupported_nugget() -> None:
     bad_draft["nuggets"][0]["text"] = "Quantum entanglement teleports qubits instantaneously."
     fixed_draft = _good_draft_payload("c2")
 
-    retriever = FakeRetriever(scoped_chunks=[c1], broader_chunks=[c2])
+    retriever = FakeRetriever(scoped_chunks=[c1, _aux_chunk()], broader_chunks=[c2])
     llm = ScriptedLLM([bad_draft, fixed_draft])
     verifier = ScriptedVerifier(
         verdict_by_substring={"Quantum": L3Verdict.UNSUPPORTED},
@@ -269,7 +317,7 @@ async def test_route_revise_from_chunks_on_contradicted_nugget() -> None:
         default_verdict=L3Verdict.SUPPORTED,
     )
     deps = CardBuildDeps(
-        retriever=FakeRetriever(scoped_chunks=[c1]),
+        retriever=FakeRetriever(scoped_chunks=[c1, _aux_chunk(skill=c1.skills[0])]),
         reranker=None,
         llm=llm,
         verifier=verifier,
@@ -296,7 +344,7 @@ async def test_route_drop_when_insufficient_leaves_fewer_than_three_nuggets() ->
         default_verdict=L3Verdict.SUPPORTED,
     )
     deps = CardBuildDeps(
-        retriever=FakeRetriever(scoped_chunks=[c1]),
+        retriever=FakeRetriever(scoped_chunks=[c1, _aux_chunk(skill=c1.skills[0])]),
         reranker=None,
         llm=ScriptedLLM([_good_draft_payload("c1")]),
         verifier=verifier,
@@ -319,7 +367,7 @@ async def test_a1_unsupported_with_term_overlap_stays_unsupported_not_contradict
     )
     draft = _good_draft_payload("c1")
     deps = CardBuildDeps(
-        retriever=FakeRetriever(scoped_chunks=[c1]),
+        retriever=FakeRetriever(scoped_chunks=[c1, _aux_chunk(skill=c1.skills[0])]),
         reranker=None,
         llm=ScriptedLLM([draft]),
         verifier=ScriptedVerifier(
@@ -349,7 +397,7 @@ async def test_revision_loop_capped_at_one() -> None:
         default_verdict=L3Verdict.SUPPORTED,
     )
     deps = CardBuildDeps(
-        retriever=FakeRetriever(scoped_chunks=[c1]),
+        retriever=FakeRetriever(scoped_chunks=[c1, _aux_chunk(skill=c1.skills[0])]),
         reranker=None,
         llm=llm,
         verifier=verifier,
@@ -383,7 +431,7 @@ async def test_dedup_cross_skill_appends_skill_id() -> None:
     await bank.save_card(existing)
 
     deps = CardBuildDeps(
-        retriever=FakeRetriever(scoped_chunks=[c1]),
+        retriever=FakeRetriever(scoped_chunks=[c1, _aux_chunk(skill=c1.skills[0])]),
         reranker=None,
         llm=ScriptedLLM([_good_draft_payload("c1")]),
         verifier=ScriptedVerifier(),
@@ -409,15 +457,15 @@ async def test_runner_resume_no_duplicates_and_budget_ceiling() -> None:
     bank = InMemoryCardBank()
     job_repo = InMemoryJobRepository()
 
-    # Each item costs 0.02 (L2) + 9 * 0.005 (L3) = 0.065 USD
+    # Each item costs 0.02 (L2) + 1 * 0.005 (batched L3) = 0.025 USD
     deps = CardBuildDeps(
-        retriever=FakeRetriever(scoped_chunks=[c1]),
+        retriever=FakeRetriever(scoped_chunks=[c1, _aux_chunk(skill=c1.skills[0])]),
         reranker=None,
         llm=ScriptedLLM([_good_draft_payload("c1")], cost_per_call=0.02),
         verifier=ScriptedVerifier(cost_per_call=0.005),
         embedder=FakeEmbedder(vector=[0.0, 0.0, 0.0, 0.0]),  # zero vector -> no dedup merge
         card_bank=bank,
-        config=CardBuildConfig(max_budget_usd=0.06),
+        config=CardBuildConfig(max_budget_usd=0.02),
     )
     runner = CardBuildRunner(deps, job_repo)
     targets = [
@@ -425,8 +473,8 @@ async def test_runner_resume_no_duplicates_and_budget_ceiling() -> None:
         ("python", "Python > Generators"),
     ]
 
-    # First run hits budget ceiling after 1st target (0.065 >= 0.06) -> FAILED with reason
-    report1 = await runner.run(targets=targets, job_id="job_resume_1", max_budget_usd=0.06)
+    # First run hits budget ceiling after 1st target (0.025 >= 0.02) -> FAILED with reason
+    report1 = await runner.run(targets=targets, job_id="job_resume_1", max_budget_usd=0.02)
     assert report1.budget_exceeded is True
     assert report1.cards_created == 1
     assert report1.processed_targets == 1
@@ -529,7 +577,8 @@ def test_c1_cli_build_cards_blocks_without_confirm_cost_and_runs_with_flag(
             verifier_fake=False,
             rerank_fake=False,
             l2_model_id="claude-sonnet",
-            l3_model_id="nova-pro",
+            l3_model_id="openai.gpt-oss-120b-1:0",
+            effective_rerank_provider="bedrock",
         )
         mock_settings_cls.return_value = cfg
         code_blocked = cli_main(["build-cards", "--skills", "python"])
@@ -650,7 +699,7 @@ async def test_c3_runner_marks_job_failed_on_budget_exceeded_error() -> None:
 
     job_repo = InMemoryJobRepository()
     deps = CardBuildDeps(
-        retriever=FakeRetriever(scoped_chunks=[c1]),
+        retriever=FakeRetriever(scoped_chunks=[c1, _aux_chunk(skill=c1.skills[0])]),
         reranker=None,
         llm=_BudgetRaisingLLM(),
         verifier=ScriptedVerifier(),
@@ -668,3 +717,544 @@ async def test_c3_runner_marks_job_failed_on_budget_exceeded_error() -> None:
     assert job is not None
     assert job.status == BuildJobStatus.FAILED
     assert "Daily LLM budget" in job.error_message
+
+
+
+@pytest.mark.asyncio
+async def test_graph_verifier_calls_at_most_two_per_card_and_bad_probe_keeps_nugget() -> None:
+    chunk = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative multitasking. "
+        "Coroutines yield control at await expressions. Tasks wrap coroutines.",
+    )
+    bank = InMemoryCardBank()
+    verifier = ScriptedVerifier(
+        default_verdict=L3Verdict.SUPPORTED,
+        probe_ok_by_substring={"cooperative": False},
+        reason_by_substring={"cooperative": "probe asks about threads not in chunk"},
+    )
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[chunk, _aux_chunk()]),
+        reranker=None,
+        llm=ScriptedLLM([_good_draft_payload("c1")]),
+        verifier=verifier,
+        embedder=FakeEmbedder(),
+        card_bank=bank,
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "python", "heading_path": "Python > Asyncio"})
+
+    assert result["status"] == "stored"
+    assert verifier.calls == 1
+    assert verifier.calls <= 2
+    main_cards = [c for c in result["stored_cards"] if c.kind == CardKind.MAIN]
+    probe_cards = [c for c in result["stored_cards"] if c.kind == CardKind.PROBE]
+    assert len(main_cards) == 1
+    assert len(main_cards[0].nuggets) == 3
+    # Bad probe was omitted without downgrading the nugget
+    assert len(probe_cards) == 2
+
+
+@pytest.mark.asyncio
+async def test_graph_no_keyword_overlap_stays_supported() -> None:
+    chunk = _make_chunk(
+        "c1",
+        "Keeping frequently accessed entries in memory accelerates lookups.",
+    )
+    draft = {
+        "question_text": "Explain caching.",
+        "difficulty": 2,
+        "nuggets": [
+            {
+                "text": "Storing hot items in RAM lowers latency.",
+                "importance": "core",
+                "chunk_ids": ["c1"],
+                "evidence_quote": (
+                    "Keeping frequently accessed entries in memory accelerates lookups."
+                ),
+                "probe_question": "Why store hot items in RAM?",
+                "diagnose_question": "What happens on eviction?",
+            },
+            {
+                "text": "Fast storage avoids slow disk reads.",
+                "importance": "core",
+                "chunk_ids": ["c1"],
+                "evidence_quote": (
+                    "Keeping frequently accessed entries in memory accelerates lookups."
+                ),
+                "probe_question": "Why avoid disk reads?",
+                "diagnose_question": "How do you spot misses?",
+            },
+            {
+                "text": "Popular records stay close to CPU.",
+                "importance": "detail",
+                "chunk_ids": ["c1"],
+                "evidence_quote": (
+                    "Keeping frequently accessed entries in memory accelerates lookups."
+                ),
+                "probe_question": "Which records stay hot?",
+                "diagnose_question": "What if working set grows?",
+            },
+        ],
+    }
+    verifier = ScriptedVerifier(default_verdict=L3Verdict.SUPPORTED)
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[chunk, _aux_chunk()]),
+        reranker=None,
+        llm=ScriptedLLM([draft]),
+        verifier=verifier,
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "redis", "heading_path": "Redis > Caching"})
+
+    assert result["status"] == "stored"
+    assert verifier.calls == 1
+    assert all(n["verdict"] == "supported" for n in result["verified_nuggets"])
+    assert any(n["term_overlap_ok"] is False for n in result["verified_nuggets"])
+
+
+@pytest.mark.asyncio
+async def test_graph_fewer_than_three_drops_with_reason_and_calls_le_2() -> None:
+    chunk = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative multitasking. "
+        "Coroutines yield control at await expressions. Tasks wrap coroutines.",
+    )
+    verifier = ScriptedVerifier(
+        default_verdict=L3Verdict.SUPPORTED,
+        verdict_by_substring={"Tasks wrap": L3Verdict.CONTRADICTED},
+        reason_by_substring={"Tasks wrap": "contradicts chunk"},
+    )
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[chunk, _aux_chunk()]),
+        reranker=None,
+        llm=ScriptedLLM([_good_draft_payload("c1"), _good_draft_payload("c1")]),
+        verifier=verifier,
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "python", "heading_path": "Python > Asyncio"})
+
+    assert result["status"] == "dropped"
+    assert result["drop_reason"]
+    assert "supported=2" in result["drop_reason"]
+    assert verifier.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_runner_records_metadata_and_appends_predictions_per_item(tmp_path: Path) -> None:
+    import json
+
+    chunk = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative multitasking. "
+        "Coroutines yield control at await expressions. Tasks wrap coroutines.",
+    )
+    job_repo = InMemoryJobRepository()
+    preds_path = tmp_path / "predictions.jsonl"
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[chunk, _aux_chunk()]),
+        reranker=None,
+        llm=ScriptedLLM([_good_draft_payload("c1")]),
+        verifier=ScriptedVerifier(default_verdict=L3Verdict.SUPPORTED),
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    runner = CardBuildRunner(deps, job_repo)
+    report = await runner.run(
+        targets=[("python", "Python > Asyncio")],
+        job_id="job_preds",
+        predictions_path=preds_path,
+    )
+    assert report.cards_created == 1
+    items = await job_repo.list_items("job_preds")
+    assert len(items) == 1
+    assert "drop_reason" in items[0].metadata
+    verdicts = json.loads(items[0].metadata["nugget_verdicts"])
+    assert len(verdicts) == 3
+    assert all(v["verdict"] == "supported" for v in verdicts)
+
+    lines = preds_path.read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 1
+    rec = json.loads(lines[0])
+    assert rec["outcome"] == "stored"
+    assert len(rec["nugget_verdicts"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_retrieve_skips_when_fewer_than_two_chunks() -> None:
+    single_chunk = _make_chunk("c1", "Only one chunk available for this heading.")
+    llm = ScriptedLLM([_good_draft_payload("c1")])
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[single_chunk]),
+        reranker=None,
+        llm=llm,
+        verifier=ScriptedVerifier(),
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "python", "heading_path": "Python > Asyncio"})
+
+    assert result["status"] == "skipped"
+    assert result["skip_reason"] == "too_few_chunks"
+    assert llm.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_evidence_quote_fuzzy_markdown_and_unmatched_keeps_nugget() -> None:
+    c1 = _make_chunk(
+        "c1",
+        "| Setting | Value |\n"
+        "| --- | --- |\n"
+        "| Default Value | Specified in the configuration. |\n"
+        "Use **`blocksize`** (Type: `long`) for HDFS blocks.",
+    )
+    c2 = _make_chunk("c2", "WAL records changes before data pages are flushed to disk.")
+    draft = {
+        "question_text": "Explain configuration and WAL.",
+        "difficulty": 3,
+        "nuggets": [
+            {
+                "text": "Default value comes from configuration.",
+                "importance": "core",
+                "chunk_ids": ["c1"],
+                # Markdown table row quote without pipes
+                "evidence_quote": "Default Value: Specified in the configuration.",
+                "probe_question": "Why?",
+                "diagnose_question": "How?",
+            },
+            {
+                "text": "blocksize is a long type.",
+                "importance": "core",
+                "chunk_ids": ["c1"],
+                # Bold/backtick/parens stripped
+                "evidence_quote": "Use blocksize Type: long for HDFS blocks.",
+                "probe_question": "Why?",
+                "diagnose_question": "How?",
+            },
+            {
+                "text": "WAL writes ahead of data pages.",
+                "importance": "core",
+                # Cited c1, but quote is actually in c2 -> must match c2 and add c2 to chunk_ids
+                "chunk_ids": ["c1"],
+                "evidence_quote": "WAL records changes before data pages are flushed to disk.",
+                "probe_question": "Why?",
+                "diagnose_question": "How?",
+            },
+            {
+                "text": "Unmatched quote nugget stays for verifier with empty quote.",
+                "importance": "detail",
+                "chunk_ids": ["c1"],
+                "evidence_quote": "This sentence does not exist anywhere.",
+                "probe_question": "Why?",
+                "diagnose_question": "How?",
+            },
+            {
+                "text": "No valid chunk_ids nugget is dropped.",
+                "importance": "detail",
+                "chunk_ids": ["c_invalid"],
+                "evidence_quote": "Nonexistent quote.",
+                "probe_question": "Why?",
+                "diagnose_question": "How?",
+            },
+        ],
+    }
+    verifier = ScriptedVerifier(default_verdict=L3Verdict.SUPPORTED)
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[c1, c2]),
+        reranker=None,
+        llm=ScriptedLLM([draft]),
+        verifier=verifier,
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "postgres", "heading_path": "Postgres > MVCC"})
+
+    assert result["status"] == "stored"
+    # 4 nuggets survive (the 5th had no valid chunk_ids and no quote match)
+    assert len(result["draft_nuggets"]) == 4
+    assert result["draft_nuggets"][0]["evidence_quote"] == (
+        "Default Value: Specified in the configuration."
+    )
+    assert result["draft_nuggets"][1]["evidence_quote"] == (
+        "Use blocksize Type: long for HDFS blocks."
+    )
+    assert "c2" in result["draft_nuggets"][2]["chunk_ids"]
+    assert result["draft_nuggets"][3]["evidence_quote"] == ""
+
+
+@pytest.mark.asyncio
+async def test_revise_keeps_supported_nuggets_and_requests_only_replacements() -> None:
+    c1 = _make_chunk("c1", "Chunk one explains event loop cooperative scheduling.")
+    c2 = _make_chunk("c2", "Chunk two explains coroutine await suspension points.")
+    c3 = _make_chunk("c3", "Chunk three explains task cancellation and timeouts.")
+
+    initial_draft = {
+        "question_text": "Original question that must be preserved.",
+        "difficulty": 3,
+        "nuggets": [
+            {
+                "text": "Event loop uses cooperative scheduling.",
+                "importance": "core",
+                "chunk_ids": ["c1"],
+                "evidence_quote": "Chunk one explains event loop cooperative scheduling.",
+                "probe_question": "P1",
+                "diagnose_question": "D1",
+            },
+            {
+                "text": "Coroutines suspend at await points.",
+                "importance": "core",
+                "chunk_ids": ["c2"],
+                "evidence_quote": "Chunk two explains coroutine await suspension points.",
+                "probe_question": "P2",
+                "diagnose_question": "D2",
+            },
+            {
+                "text": "BAD_NUGGET from c1 that fails verification.",
+                "importance": "detail",
+                "chunk_ids": ["c1"],
+                "evidence_quote": "Chunk one explains event loop cooperative scheduling.",
+                "probe_question": "P3",
+                "diagnose_question": "D3",
+            },
+        ],
+    }
+    replacement_draft = {
+        "question_text": "Rewritten question that should NOT overwrite original.",
+        "difficulty": 4,
+        "nuggets": [
+            {
+                "text": "Tasks support cancellation and timeouts.",
+                "importance": "core",
+                "chunk_ids": ["c3"],
+                "evidence_quote": "Chunk three explains task cancellation and timeouts.",
+                "probe_question": "P4",
+                "diagnose_question": "D4",
+            },
+        ],
+    }
+    llm = ScriptedLLM([initial_draft, replacement_draft])
+    verifier = ScriptedVerifier(
+        verdict_by_substring={"BAD_NUGGET": L3Verdict.CONTRADICTED},
+        default_verdict=L3Verdict.SUPPORTED,
+    )
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[c1, c2, c3]),
+        reranker=None,
+        llm=llm,
+        verifier=verifier,
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "python", "heading_path": "Python > Asyncio"})
+
+    assert result["status"] == "stored"
+    assert result["revision_count"] == 1
+    assert result["draft_question"] == "Original question that must be preserved."
+    nugget_texts = [n["text"] for n in result["draft_nuggets"]]
+    assert "Event loop uses cooperative scheduling." in nugget_texts
+    assert "Coroutines suspend at await points." in nugget_texts
+    assert "Tasks support cancellation and timeouts." in nugget_texts
+    assert "BAD_NUGGET from c1 that fails verification." not in nugget_texts
+    # Revision prompt asked for max_nuggets(5) - kept(2) = 3 replacement nuggets
+    # and preferred chunks not cited by failed nugget (c2, c3)
+    assert "Generate ONLY 3 replacement rubric nuggets" in llm.prompts[1]
+    assert "c2, c3" in llm.prompts[1]
+
+
+def test_draft_prompt_requests_five_nuggets_and_evidence_quote() -> None:
+    from ai_service.application.card_build.prompts import (
+        L2_DRAFT_SYSTEM_PROMPT,
+        build_draft_user_prompt,
+    )
+
+    assert "exactly 5" in L2_DRAFT_SYSTEM_PROMPT
+    assert "evidence_quote" in L2_DRAFT_SYSTEM_PROMPT
+    prompt = build_draft_user_prompt(
+        skill_id="python",
+        heading_path="Python > Asyncio",
+        chunks=[_make_chunk("c1", "text 1"), _make_chunk("c2", "text 2")],
+    )
+    assert "exactly 5 rubric nuggets" in prompt
+    assert "evidence_quote" in prompt
+
+
+@pytest.mark.asyncio
+async def test_retrieve_relaxes_parent_heading_up_to_two_levels_and_succeeds() -> None:
+    leaf = "hadoop > WebHDFS REST API > File and Directory Operations > Delete a File/Directory"
+    parent_1 = "hadoop > WebHDFS REST API > File and Directory Operations"
+    parent_2 = "hadoop > WebHDFS REST API"
+
+    c1 = _make_chunk(
+        "c1",
+        "WebHDFS delete endpoint removes files.",
+        skill="hadoop",
+        heading_path=leaf,
+    )
+    c2 = _make_chunk(
+        "c2",
+        "WebHDFS REST API supports HTTP operations on HDFS.",
+        skill="hadoop",
+        heading_path=parent_2,
+    )
+
+    class _PrefixRetriever:
+        def __init__(self) -> None:
+            self.seen_prefixes: list[str | None] = []
+
+        async def search(
+            self,
+            query: str,
+            *,
+            skill_ids: list[str] | None = None,
+            top_k: int = 20,
+            heading_prefix: str | None = None,
+        ) -> list[Chunk]:
+            _ = (query, skill_ids, top_k)
+            self.seen_prefixes.append(heading_prefix)
+            if heading_prefix == parent_2:
+                return [c1, c2]
+            return [c1]
+
+    retriever = _PrefixRetriever()
+    deps = CardBuildDeps(
+        retriever=retriever,
+        reranker=None,
+        llm=ScriptedLLM([]),
+        verifier=ScriptedVerifier(),
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    out = await node_retrieve({"skill_id": "hadoop", "heading_path": leaf}, deps)
+
+    assert out["skip_reason"] is None
+    assert len(out["chunks"]) == 2
+    assert out["retrieval_heading"] == parent_2
+    assert retriever.seen_prefixes == [leaf, parent_1, parent_2]
+
+
+@pytest.mark.asyncio
+async def test_retrieve_relax_fails_and_never_drops_below_two_segments() -> None:
+    leaf = "hadoop > WebHDFS REST API > File and Directory Operations > Delete a File/Directory"
+    parent_1 = "hadoop > WebHDFS REST API > File and Directory Operations"
+    parent_2 = "hadoop > WebHDFS REST API"
+    only_one = _make_chunk("c1", "Single chunk.", skill="hadoop", heading_path=leaf)
+
+    class _SingleChunkRetriever:
+        def __init__(self) -> None:
+            self.seen_prefixes: list[str | None] = []
+
+        async def search(
+            self,
+            query: str,
+            *,
+            skill_ids: list[str] | None = None,
+            top_k: int = 20,
+            heading_prefix: str | None = None,
+        ) -> list[Chunk]:
+            _ = (query, skill_ids, top_k)
+            self.seen_prefixes.append(heading_prefix)
+            return [only_one]
+
+    retriever = _SingleChunkRetriever()
+    deps = CardBuildDeps(
+        retriever=retriever,
+        reranker=None,
+        llm=ScriptedLLM([]),
+        verifier=ScriptedVerifier(),
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    out = await node_retrieve({"skill_id": "hadoop", "heading_path": leaf}, deps)
+
+    assert out["status"] == "skipped"
+    assert out["skip_reason"] == "too_few_chunks"
+    assert out["retrieval_heading"] == parent_2
+    assert retriever.seen_prefixes == [leaf, parent_1, parent_2]
+    assert "hadoop" not in retriever.seen_prefixes
+
+
+def test_plan_targets_dedupes_by_first_three_segments_before_fallback() -> None:
+    chunks = [
+        _make_chunk("c1", "t1", skill="hadoop", heading_path="hadoop > WebHDFS > Ops > Create"),
+        _make_chunk("c2", "t2", skill="hadoop", heading_path="hadoop > WebHDFS > Ops > Delete"),
+        _make_chunk("c3", "t3", skill="hadoop", heading_path="hadoop > WebHDFS > Auth > Kerberos"),
+        _make_chunk("c4", "t4", skill="hadoop", heading_path="hadoop > HDFS > Architecture"),
+    ]
+    targets_3 = plan_targets(
+        skill_chunks={"hadoop": chunks},
+        existing_counts={},
+        cards_per_skill=3,
+    )
+    assert [h for _, h in targets_3] == [
+        "hadoop > WebHDFS > Ops > Create",
+        "hadoop > WebHDFS > Auth > Kerberos",
+        "hadoop > HDFS > Architecture",
+    ]
+
+    targets_4 = plan_targets(
+        skill_chunks={"hadoop": chunks},
+        existing_counts={},
+        cards_per_skill=4,
+    )
+    assert [h for _, h in targets_4] == [
+        "hadoop > WebHDFS > Ops > Create",
+        "hadoop > WebHDFS > Auth > Kerberos",
+        "hadoop > HDFS > Architecture",
+        "hadoop > WebHDFS > Ops > Delete",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_runner_concurrency_4_matches_sequential_metrics(tmp_path: Path) -> None:
+    c1 = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative multitasking. "
+        "Coroutines yield control at await expressions. Tasks wrap coroutines.",
+    )
+    c2 = _aux_chunk("c2")
+    targets = [
+        ("python", f"Python > Topic {i}")
+        for i in range(6)
+    ]
+
+    async def _run_with(concurrency: int, job_id: str) -> tuple[Any, list[Any]]:
+        job_repo = InMemoryJobRepository()
+        bank = InMemoryCardBank()
+        deps = CardBuildDeps(
+            retriever=FakeRetriever(scoped_chunks=[c1, c2]),
+            reranker=None,
+            llm=ScriptedLLM([_good_draft_payload("c1")], cost_per_call=0.02),
+            verifier=ScriptedVerifier(default_verdict=L3Verdict.SUPPORTED, cost_per_call=0.005),
+            embedder=FakeEmbedder(vector=[0.0, 0.0, 0.0, 0.0]),
+            card_bank=bank,
+            config=CardBuildConfig(cards_per_skill=10, max_budget_usd=5.0),
+        )
+        runner = CardBuildRunner(deps, job_repo)
+        report = await runner.run(
+            targets=targets,
+            job_id=job_id,
+            predictions_path=tmp_path / f"{job_id}.jsonl",
+            concurrency=concurrency,
+        )
+        items = await job_repo.list_items(job_id)
+        return report, items
+
+    seq_report, seq_items = await _run_with(1, "job_seq")
+    par_report, par_items = await _run_with(4, "job_par")
+
+    assert par_report.total_targets == seq_report.total_targets == 6
+    assert par_report.processed_targets == seq_report.processed_targets == 6
+    assert par_report.cards_created == seq_report.cards_created == 6
+    assert par_report.cards_verified == seq_report.cards_verified == 6
+    assert par_report.total_nuggets == seq_report.total_nuggets
+    assert par_report.total_cost_usd == pytest.approx(seq_report.total_cost_usd)
+    assert par_report.failed_items == seq_report.failed_items == 0
+    assert {i.target_key for i in par_items} == {i.target_key for i in seq_items}
+    assert len(par_items) == 6

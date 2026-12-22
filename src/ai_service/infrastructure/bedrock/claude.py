@@ -198,13 +198,14 @@ class BedrockClaudeClient:
     def __init__(
         self,
         *,
-        region_name: str = "ap-northeast-1",
+        region_name: str = "ap-southeast-2",
         l1_model_id: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0",
-        l2_model_id: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+        l2_model_id: str = "deepseek.v3.2",
         pricing: dict[str, ModelPrice] | None = None,
         cost_tracker: CostTracker | None = None,
         boto_client: Any | None = None,
         max_attempts: int = 3,
+        max_delay_seconds: float = 4.0,
     ) -> None:
         self._region_name = region_name
         self._l1_model_id = l1_model_id
@@ -212,6 +213,7 @@ class BedrockClaudeClient:
         self._pricing = pricing
         self._cost_tracker = cost_tracker
         self._max_attempts = max_attempts
+        self._max_delay_seconds = max_delay_seconds
         self._client = boto_client or boto3.client("bedrock-runtime", region_name=region_name)
 
     async def generate_json(
@@ -314,16 +316,16 @@ class BedrockClaudeClient:
                 _msgs: list[dict[str, Any]] = messages,
                 _tc: dict[str, Any] = tool_config,
             ) -> dict[str, Any]:
-                return dict(
-                    self._client.converse(
-                        modelId=model_id,
-                        system=[{"text": system_prompt}],
-                        messages=_msgs,
-                        toolConfig=_tc,
-                        inferenceConfig={"maxTokens": max_tokens},
-                        additionalModelRequestFields={"thinking": {"type": "disabled"}},
-                    )
-                )
+                kwargs: dict[str, Any] = {
+                    "modelId": model_id,
+                    "system": [{"text": system_prompt}],
+                    "messages": _msgs,
+                    "toolConfig": _tc,
+                    "inferenceConfig": {"maxTokens": max_tokens},
+                }
+                if "anthropic" in model_id.lower():
+                    kwargs["additionalModelRequestFields"] = {"thinking": {"type": "disabled"}}
+                return dict(self._client.converse(**kwargs))
 
             started = time.monotonic()
             response = await run_with_deadline_retry(
@@ -332,6 +334,7 @@ class BedrockClaudeClient:
                 model_id=model_id,
                 deadline=deadline,
                 max_attempts=self._max_attempts,
+                max_delay_seconds=self._max_delay_seconds,
             )
             latency_ms = int((time.monotonic() - started) * 1000)
             llm_calls += 1
@@ -660,19 +663,19 @@ class BedrockClaudeClient:
             await self._cost_tracker.check_budget(estimated_cost_usd=est_cost, job_id=job_id)
 
         def _invoke() -> dict[str, Any]:
-            return dict(
-                self._client.converse(
-                    modelId=model_id,
-                    system=[{"text": system_prompt}],
-                    messages=[{"role": "user", "content": [{"text": user_prompt}]}],
-                    toolConfig={
-                        "tools": [tool_spec],
-                        "toolChoice": {"tool": {"name": tool_name}},
-                    },
-                    inferenceConfig={"maxTokens": max_tokens},
-                    additionalModelRequestFields={"thinking": {"type": "disabled"}},
-                )
-            )
+            kwargs: dict[str, Any] = {
+                "modelId": model_id,
+                "system": [{"text": system_prompt}],
+                "messages": [{"role": "user", "content": [{"text": user_prompt}]}],
+                "toolConfig": {
+                    "tools": [tool_spec],
+                    "toolChoice": {"tool": {"name": tool_name}},
+                },
+                "inferenceConfig": {"maxTokens": max_tokens},
+            }
+            if "anthropic" in model_id.lower():
+                kwargs["additionalModelRequestFields"] = {"thinking": {"type": "disabled"}}
+            return dict(self._client.converse(**kwargs))
 
         started = time.monotonic()
         response = await run_with_deadline_retry(
@@ -681,6 +684,7 @@ class BedrockClaudeClient:
             model_id=model_id,
             deadline=deadline,
             max_attempts=self._max_attempts,
+            max_delay_seconds=self._max_delay_seconds,
         )
         latency_ms = int((time.monotonic() - started) * 1000)
 

@@ -21,7 +21,6 @@ dependencies = [
     "PyYAML>=6.0.2",
     "boto3>=1.35.0",
     "httpx>=0.28.0",
-    "typesafe-sdk==0.7.6",
     "langgraph>=0.2.0",
     "sentence-transformers>=3.3.0",
     "numpy>=1.26.0",
@@ -76,7 +75,6 @@ module = [
     "pgvector.*",
     "boto3.*",
     "botocore.*",
-    "typesafe_sdk.*",
     "opentelemetry.*",
     "langgraph.*",
     "sentence_transformers.*",
@@ -92,5 +90,5 @@ pythonpath = [".", "src", "src/gen"]
 testpaths = ["tests"]
 markers = [
     "slow: tests that load real ML models or run heavy operations",
-    "live: tests that call live external APIs (AWS Bedrock, Jev, etc.)",
+    "live: tests that call live external APIs (AWS Bedrock, etc.)",
 ]

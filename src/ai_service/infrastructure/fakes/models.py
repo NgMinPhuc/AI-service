@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -205,38 +205,66 @@ class FakeLLMClient:
 
 
 class FakeVerifierClient:
-    """Deterministic VerifierClient returning L3Verdict from hash + token overlap."""
+    """Deterministic VerifierClient returning per-nugget verdicts from hash + token overlap."""
 
     def __init__(self, *, model_id: str = "fake-verifier-v1") -> None:
         self._model_id = model_id
 
-    async def verify_nugget(
+    async def verify_card(
         self,
         *,
-        nugget_text: str,
-        evidence_texts: list[str],
-    ) -> tuple[L3Verdict, TurnCost]:
+        question: str,
+        nuggets: Sequence[Mapping[str, Any]],
+        evidence: Sequence[str],
+    ) -> tuple[list[dict[str, Any]], TurnCost]:
+        _ = question
+        total_len = sum(len(str(n.get("text", ""))) for n in nuggets)
         cost = TurnCost(
-            prompt_tokens=max(1, len(nugget_text) // 4),
-            completion_tokens=8,
+            prompt_tokens=max(1, total_len // 4),
+            completion_tokens=max(8, len(nuggets) * 16),
             estimated_cost_usd=0.0,
             latency_ms=1,
             model_id=self._model_id,
         )
-        if not evidence_texts:
-            return L3Verdict.UNSUPPORTED, cost
-        n_tokens = set(nugget_text.lower().split())
-        e_tokens = set(" ".join(evidence_texts).lower().split())
-        if n_tokens and (len(n_tokens & e_tokens) / len(n_tokens)) >= 0.5:
-            return L3Verdict.SUPPORTED, cost
-        score = _hash_unit_float(f"{nugget_text}|{'|'.join(evidence_texts)}")
-        if score >= 0.75:
-            return L3Verdict.SUPPORTED, cost
-        if score >= 0.50:
-            return L3Verdict.INSUFFICIENT, cost
-        if score >= 0.25:
-            return L3Verdict.CONTRADICTED, cost
-        return L3Verdict.UNSUPPORTED, cost
+        e_tokens = set(" ".join(evidence).lower().split())
+        results: list[dict[str, Any]] = []
+        for nugget in nuggets:
+            nugget_text = str(nugget.get("text", ""))
+            if not evidence:
+                results.append(
+                    {
+                        "verdict": L3Verdict.UNSUPPORTED,
+                        "probe_ok": False,
+                        "diagnose_ok": False,
+                        "reason": "no evidence provided",
+                        "term_overlap_ok": False,
+                    }
+                )
+                continue
+            n_tokens = set(nugget_text.lower().split())
+            overlap_ok = bool(n_tokens & e_tokens)
+            if n_tokens and (len(n_tokens & e_tokens) / len(n_tokens)) >= 0.5:
+                verdict = L3Verdict.SUPPORTED
+            else:
+                score = _hash_unit_float(f"{nugget_text}|{'|'.join(evidence)}")
+                if score >= 0.75:
+                    verdict = L3Verdict.SUPPORTED
+                elif score >= 0.50:
+                    verdict = L3Verdict.INSUFFICIENT
+                elif score >= 0.25:
+                    verdict = L3Verdict.CONTRADICTED
+                else:
+                    verdict = L3Verdict.UNSUPPORTED
+            results.append(
+                {
+                    "verdict": verdict,
+                    "probe_ok": True,
+                    "diagnose_ok": True,
+                    "reason": "" if verdict == L3Verdict.SUPPORTED else f"fake:{verdict.value}",
+                    "term_overlap_ok": overlap_ok,
+                }
+            )
+        return results, cost
 
 
 _INJECTION_MARKERS = (

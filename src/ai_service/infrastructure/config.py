@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class RerankProvider(StrEnum):
+    """Reranker backend selection."""
+
+    BEDROCK = "bedrock"
+    LOCAL = "local"
+    FAKE = "fake"
+
+
+# Sydney deployment (SCP-locked to ap-southeast-2, self-hosted rerank, ADR-0008).
+ALLOWED_AWS_REGIONS = frozenset({"ap-southeast-2"})
 
 
 class Settings(BaseSettings):
@@ -36,14 +49,29 @@ class Settings(BaseSettings):
         alias="MIGRATIONS_DIR",
     )
 
-    # AWS Bedrock models (L1/L2 unified Haiku, L3 Nova Pro verifier, Amazon Rerank, Guardrails)
-    aws_region: str = Field(default="ap-northeast-1", alias="AWS_REGION")
+    # AWS Bedrock models (L1 Haiku, L2 DeepSeek V3.2, L3 gpt-oss-120b verifier, Rerank, Guardrails)
+    aws_region: str = Field(default="ap-southeast-2", alias="AWS_REGION")
     claude_fast_model_id: str = Field(
         default="global.anthropic.claude-haiku-4-5-20251001-v1:0",
-        validation_alias=AliasChoices("CLAUDE_FAST_MODEL_ID", "L1_MODEL_ID", "L2_MODEL_ID"),
+        validation_alias=AliasChoices("CLAUDE_FAST_MODEL_ID", "L1_MODEL_ID"),
     )
-    l3_model_id: str = Field(default="apac.amazon.nova-pro-v1:0", alias="L3_MODEL_ID")
+    card_draft_model_id: str = Field(
+        default="deepseek.v3.2",
+        validation_alias=AliasChoices("CARD_DRAFT_MODEL_ID", "L2_MODEL_ID"),
+    )
+    l3_model_id: str = Field(
+        default="openai.gpt-oss-120b-1:0",
+        validation_alias=AliasChoices("VERIFIER_MODEL_ID", "L3_MODEL_ID"),
+    )
     rerank_model_id: str = Field(default="amazon.rerank-v1:0", alias="RERANK_MODEL_ID")
+    rerank_provider: RerankProvider = Field(
+        default=RerankProvider.BEDROCK,
+        alias="RERANK_PROVIDER",
+    )
+    rerank_model_path: str = Field(
+        default="/models/bge-reranker-v2-m3",
+        alias="RERANK_MODEL_PATH",
+    )
 
     # AWS Bedrock Guardrails (G1 input guard)
     bedrock_guardrail_id: str = Field(default="", alias="BEDROCK_GUARDRAIL_ID")
@@ -76,11 +104,6 @@ class Settings(BaseSettings):
     # Daily LLM cost ceiling (USD, enforced per UTC day)
     llm_daily_budget_usd: float = Field(default=10.0, alias="LLM_DAILY_BUDGET_USD", ge=0.0)
 
-    # Jev (G1 input guard)
-    jev_api_url: str = Field(default="", alias="JEV_API_URL")
-    jev_api_key: str = Field(default="", alias="JEV_API_KEY")
-    jev_timeout_seconds: float = Field(default=15.0, alias="JEV_TIMEOUT_SECONDS", gt=0.0)
-
     # Deterministic fake adapters (only allowed when APP_ENV == "dev")
     embed_fake: bool = Field(default=False, alias="EMBED_FAKE")
     llm_fake: bool = Field(default=False, alias="LLM_FAKE")
@@ -94,6 +117,13 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
 
     @property
+    def effective_rerank_provider(self) -> RerankProvider:
+        """Resolve reranker provider with backward-compatible RERANK_FAKE override."""
+        if self.rerank_fake:
+            return RerankProvider.FAKE
+        return self.rerank_provider
+
+    @property
     def is_dev(self) -> bool:
         return self.app_env.strip().lower() == "dev"
 
@@ -103,23 +133,28 @@ class Settings(BaseSettings):
 
     @property
     def l2_model_id(self) -> str:
-        return self.claude_fast_model_id
+        return self.card_draft_model_id
+
+    @property
+    def verifier_model_id(self) -> str:
+        return self.l3_model_id
 
     @model_validator(mode="after")
     def _validate_bedrock_region_and_profiles(self) -> Settings:
-        if self.aws_region.strip() != "ap-northeast-1":
+        if self.aws_region.strip() not in ALLOWED_AWS_REGIONS:
             raise ValueError(
-                f"AWS_REGION must be 'ap-northeast-1', got {self.aws_region!r}"
+                f"AWS_REGION must be one of {sorted(ALLOWED_AWS_REGIONS)}, got {self.aws_region!r}"
             )
         for field_name, model_id in (
             ("CLAUDE_FAST_MODEL_ID", self.claude_fast_model_id),
+            ("CARD_DRAFT_MODEL_ID", self.card_draft_model_id),
             ("L3_MODEL_ID", self.l3_model_id),
         ):
             lower = model_id.strip().lower()
-            if lower.startswith(("us.", "eu.")):
+            if lower.startswith(("us.", "eu.", "jp.")):
                 raise ValueError(
                     f"{field_name}={model_id!r} uses a forbidden cross-region prefix "
-                    "(only jp., apac., global., or bare ap-northeast-1 model IDs are allowed)"
+                    "(only au., apac., global., or bare in-region model IDs are allowed)"
                 )
         return self
 
@@ -133,6 +168,7 @@ class Settings(BaseSettings):
                     ("LLM_FAKE", self.llm_fake),
                     ("VERIFIER_FAKE", self.verifier_fake),
                     ("RERANK_FAKE", self.rerank_fake),
+                    ("RERANK_PROVIDER=fake", self.rerank_provider == RerankProvider.FAKE),
                     ("GUARD_FAKE", self.guard_fake),
                 )
                 if enabled

@@ -12,7 +12,7 @@ from ai_service.domain.models import Card, Chunk
 class CardBuildConfig:
     """Thresholds and model configuration for card-bank generation."""
 
-    l2_model_id: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+    l2_model_id: str = "deepseek.v3.2"
     tau: float = 0.50
     min_score: float = 0.25
     dedup_theta: float = 0.85
@@ -34,6 +34,7 @@ class DraftNuggetPayload(TypedDict):
     chunk_ids: list[str]
     probe_question: str
     diagnose_question: str
+    evidence_quote: str
 
 
 class VerifiedNuggetPayload(TypedDict):
@@ -42,10 +43,12 @@ class VerifiedNuggetPayload(TypedDict):
     chunk_ids: list[str]
     probe_question: str
     diagnose_question: str
+    evidence_quote: str
     verdict: str  # "supported" | "contradicted" | "unsupported" | "insufficient"
     term_overlap_ok: bool
     probe_verified: bool
     diagnose_verified: bool
+    reason: str
 
 
 class CardBuildState(TypedDict, total=False):
@@ -66,6 +69,7 @@ class CardBuildState(TypedDict, total=False):
 
     # Retrieval outputs
     chunks: list[Chunk]
+    retrieval_heading: str
     expansion_stage: int
     top_score: float
     skip_reason: str | None
@@ -92,4 +96,5 @@ class CardBuildState(TypedDict, total=False):
     stored_cards: list[Card]
     cost_usd: float
     status: str  # "stored" | "merged" | "skipped" | "dropped"
+    drop_reason: str | None
     raw_metadata: dict[str, Any]

@@ -289,7 +289,7 @@ async def conduct_turn(
             retrieved_sources=(),
         )
 
-    # Steps 4 & 5: Run Jev G1 and (embed -> hybrid retrieve -> single rerank) in parallel.
+    # Steps 4 & 5: Run G1 guard and (embed -> hybrid retrieve -> single rerank) in parallel.
     async def _run_g1() -> tuple[GuardVerdict, str]:
         with _tracer.start_as_current_span("turn.guard_g1"):
             t0 = time.perf_counter()

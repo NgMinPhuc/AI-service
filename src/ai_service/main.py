@@ -38,7 +38,6 @@ from ai_service.infrastructure.auth import (
 )
 from ai_service.infrastructure.bedrock.claude import BedrockClaudeClient
 from ai_service.infrastructure.bedrock.guardrail import BedrockGuardrailClient
-from ai_service.infrastructure.bedrock.reranker import CohereReranker
 from ai_service.infrastructure.bedrock.verifier import BedrockVerifierClient
 from ai_service.infrastructure.chunking.chunker import MarkdownDocumentChunker
 from ai_service.infrastructure.config import Settings
@@ -52,7 +51,6 @@ from ai_service.infrastructure.embedding.qwen3_embedder import (
 from ai_service.infrastructure.fakes.models import (
     FakeGuardClient,
     FakeLLMClient,
-    FakeReranker,
     FakeVerifierClient,
 )
 from ai_service.infrastructure.jobs.runner import InProcessJobRunner
@@ -62,6 +60,7 @@ from ai_service.infrastructure.postgres.job_repo import PostgresJobRepository
 from ai_service.infrastructure.postgres.kb_repo import PostgresKbRepository
 from ai_service.infrastructure.postgres.migrations import run_migrations
 from ai_service.infrastructure.postgres.trace_repo import PostgresTraceRepository
+from ai_service.infrastructure.rerank import build_reranker
 from ai_service.infrastructure.retrieval.hybrid_retriever import HybridRetriever
 from ai_service.infrastructure.telemetry import OTelServerInterceptor, configure_telemetry
 
@@ -150,15 +149,7 @@ async def serve(settings: Settings | None = None) -> None:
 
         retriever = HybridRetriever(pool=pool, embedder=embedder)
 
-        reranker: Reranker
-        if cfg.rerank_fake:
-            reranker = FakeReranker()
-        else:
-            reranker = CohereReranker(
-                region_name=cfg.aws_region,
-                model_id=cfg.rerank_model_id,
-                cost_tracker=cost_tracker,
-            )
+        reranker: Reranker = build_reranker(cfg, cost_tracker=cost_tracker)
 
         llm_client: LLMClient
         if cfg.llm_fake:

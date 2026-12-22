@@ -285,6 +285,111 @@ async def test_l1_label_exact_5_labels_and_rejects_legacy_names() -> None:
     assert result.nugget_grades[0].label == L1Label.OUT_OF_EVIDENCE
 
 
+async def test_deepseek_model_omits_thinking_field() -> None:
+    from botocore.stub import ANY
+
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
+    stubber = Stubber(boto_client)
+    stubber.add_response(
+        "converse",
+        _converse_tool_response("emit_json", {"question_text": "Q", "nuggets": []}),
+        expected_params={
+            "modelId": "deepseek.v3.2",
+            "system": ANY,
+            "messages": ANY,
+            "toolConfig": ANY,
+            "inferenceConfig": {"maxTokens": 1024},
+        },
+    )
+    client = BedrockClaudeClient(boto_client=boto_client, l2_model_id="deepseek.v3.2")
+    with stubber:
+        payload, cost = await client.generate_json(
+            system_prompt="sys",
+            user_prompt="usr",
+            model_id="deepseek.v3.2",
+        )
+    assert payload["question_text"] == "Q"
+    assert cost.model_id == "deepseek.v3.2"
+
+
+async def test_claude_model_sends_thinking_disabled_field() -> None:
+    from botocore.stub import ANY
+
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
+    stubber = Stubber(boto_client)
+    stubber.add_response(
+        "converse",
+        _converse_tool_response("emit_json", {"ok": True}),
+        expected_params={
+            "modelId": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+            "system": ANY,
+            "messages": ANY,
+            "toolConfig": ANY,
+            "inferenceConfig": {"maxTokens": 1024},
+            "additionalModelRequestFields": {"thinking": {"type": "disabled"}},
+        },
+    )
+    client = BedrockClaudeClient(boto_client=boto_client)
+    with stubber:
+        payload, _ = await client.generate_json(
+            system_prompt="sys",
+            user_prompt="usr",
+            model_id="global.anthropic.claude-haiku-4-5-20251001-v1:0",
+        )
+    assert payload["ok"] is True
+
+
+async def test_deepseek_draft_card_retries_on_bad_schema() -> None:
+    boto_client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
+    stubber = Stubber(boto_client)
+    # First response: bad schema (missing required fields / empty nuggets)
+    stubber.add_response(
+        "converse",
+        _converse_tool_response("emit_card_draft", {"question_text": "", "difficulty": 99}),
+    )
+    # Second response: valid CardDraft
+    stubber.add_response(
+        "converse",
+        _converse_tool_response(
+            "emit_card_draft",
+            {
+                "question_text": "How does MVCC work in PostgreSQL?",
+                "difficulty": 3,
+                "nuggets": [
+                    {
+                        "text": "Writers do not block readers.",
+                        "importance": "core",
+                        "chunk_ids": ["c1"],
+                    }
+                ],
+            },
+        ),
+    )
+    client = BedrockClaudeClient(boto_client=boto_client, l2_model_id="deepseek.v3.2")
+    with stubber:
+        draft, cost = await client.draft_card(
+            DraftCardInput(
+                skill_ids=("postgres",),
+                kind=CardKind.MAIN,
+                difficulty=3,
+                evidence_chunks=(("c1", "Writers do not block readers in PostgreSQL MVCC."),),
+            )
+        )
+    assert draft.question_text == "How does MVCC work in PostgreSQL?"
+    assert cost.prompt_tokens == 240
+    assert cost.model_id == "deepseek.v3.2"
+
+
+def test_deepseek_v32_pricing_lookup() -> None:
+    from ai_service.infrastructure.cost.pricing import estimate_token_cost_usd, resolve_price
+
+    price = resolve_price("deepseek.v3.2")
+    assert price.input_per_1k_usd == pytest.approx(0.00064)
+    assert price.output_per_1k_usd == pytest.approx(0.00191)
+    cost = estimate_token_cost_usd("deepseek.v3.2", 1000, 1000)
+    assert cost == pytest.approx(0.00064 + 0.00191)
+
+
 @pytest.mark.live
 @pytest.mark.skipif(
     os.getenv("RUN_LIVE_BEDROCK") != "1",

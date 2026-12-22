@@ -1,17 +1,34 @@
 #!/usr/bin/env bash
-# Download Qwen3-Embedding-0.6B at a pinned Hugging Face revision into the local model directory
-# (mounted read-only as /models in the AI-service Docker container).
+# Download Qwen3-Embedding-0.6B or BAAI/bge-reranker-v2-m3 from Hugging Face into a local
+# model directory (mounted read-only as /models in the AI-service Docker container).
 #
 # Usage:
 #   ./scripts/download_model.sh [TARGET_DIR]
+#   ./scripts/download_model.sh --reranker [TARGET_DIR]
 #   MODEL_REVISION=<commit_sha> ./scripts/download_model.sh /var/lib/ai-models/Qwen3-Embedding-0.6B
+#   MODEL_REVISION=<commit_sha> ./scripts/download_model.sh --reranker /var/lib/ai-models/bge-reranker-v2-m3
 
 set -euo pipefail
 
-MODEL_REPO="${MODEL_REPO:-Qwen/Qwen3-Embedding-0.6B}"
-# Pinned Hugging Face commit SHA for reproducible embeddings across dev/EC2.
-MODEL_REVISION="${MODEL_REVISION:-c54f2e6e80b2d7b7de06f51cec4959f6b3e03418}"
-TARGET_DIR="${1:-${EMBED_MODEL_PATH:-./models/Qwen3-Embedding-0.6B}}"
+MODE="embed"
+if [[ "${1:-}" == "--reranker" || "${1:-}" == "reranker" ]]; then
+    MODE="reranker"
+    shift
+elif [[ "${1:-}" == "--embed" || "${1:-}" == "embed" ]]; then
+    MODE="embed"
+    shift
+fi
+
+if [[ "${MODE}" == "reranker" ]]; then
+    MODEL_REPO="${MODEL_REPO:-BAAI/bge-reranker-v2-m3}"
+    MODEL_REVISION="${MODEL_REVISION:-main}"
+    TARGET_DIR="${1:-${RERANK_MODEL_PATH:-./models/bge-reranker-v2-m3}}"
+else
+    MODEL_REPO="${MODEL_REPO:-Qwen/Qwen3-Embedding-0.6B}"
+    # Pinned Hugging Face commit SHA for reproducible embeddings across dev/EC2.
+    MODEL_REVISION="${MODEL_REVISION:-c54f2e6e80b2d7b7de06f51cec4959f6b3e03418}"
+    TARGET_DIR="${1:-${EMBED_MODEL_PATH:-./models/Qwen3-Embedding-0.6B}}"
+fi
 
 mkdir -p "${TARGET_DIR}"
 

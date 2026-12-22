@@ -23,7 +23,7 @@ class CohereReranker:
     def __init__(
         self,
         *,
-        region_name: str = "ap-northeast-1",
+        region_name: str = "ap-southeast-2",
         model_id: str = "amazon.rerank-v1:0",
         pricing: dict[str, ModelPrice] | None = None,
         cost_tracker: CostTracker | None = None,

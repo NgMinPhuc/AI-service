@@ -5,7 +5,8 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -77,6 +78,9 @@ _STOPWORDS = frozenset(
     }
 )
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{3,}")
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:\-|]+\|?\s*$", re.MULTILINE)
+_MD_SYNTAX_RE = re.compile(r"[|*`#>_~\[\]()]")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 
 @dataclass(frozen=True)
@@ -130,6 +134,23 @@ def _matches_split(chunk_split: str, target_split: str | None) -> bool:
     return chunk_split == target_split
 
 
+def _heading_segments(heading_path: str) -> list[str]:
+    return [seg.strip() for seg in heading_path.split(" > ") if seg.strip()]
+
+
+def _heading_prefix_key(heading_path: str, max_depth: int = 3) -> str:
+    segments = _heading_segments(heading_path)
+    return " > ".join(segments[:max_depth]) if segments else heading_path.strip()
+
+
+def _relax_heading_prefix(heading_path: str) -> str | None:
+    """Drop the last ' > ' segment, never going shorter than 2 segments ('skill > X')."""
+    segments = _heading_segments(heading_path)
+    if len(segments) <= 2:
+        return None
+    return " > ".join(segments[:-1])
+
+
 def plan_targets(
     *,
     skill_chunks: dict[str, list[Chunk]],
@@ -137,25 +158,51 @@ def plan_targets(
     cards_per_skill: int = 5,
     target_tier: int = 1,
     target_split: str | None = None,
+    exclude_targets: AbstractSet[tuple[str, str]] = frozenset(),
 ) -> list[tuple[str, str]]:
-    """Select missing (skill_id, heading_path) targets for tier B and split."""
+    """Select missing (skill_id, heading_path) targets for tier B and split.
+
+    Prefers distinct headings at depth <= 3 (deduped by first 3 segments) before
+    falling back to deeper headings that share a 3-segment prefix.
+    Skips any (skill_id, heading) pair present in `exclude_targets`.
+    """
     targets: list[tuple[str, str]] = []
     for skill_id, chunks in skill_chunks.items():
         current = existing_counts.get(skill_id, 0)
         needed = max(0, cards_per_skill - current)
         if needed == 0:
             continue
+        unique_headings: list[str] = []
         seen_headings: set[str] = set()
         for chunk in chunks:
             if chunk.tier != target_tier or not _matches_split(chunk.split, target_split):
                 continue
             heading = chunk.heading_path.strip() or skill_id
+            if (skill_id, heading) in exclude_targets:
+                continue
             if heading in seen_headings:
                 continue
             seen_headings.add(heading)
+            unique_headings.append(heading)
+
+        selected: list[str] = []
+        fallback: list[str] = []
+        seen_prefixes: set[str] = set()
+        for heading in unique_headings:
+            prefix_key = _heading_prefix_key(heading, max_depth=3)
+            if prefix_key not in seen_prefixes:
+                seen_prefixes.add(prefix_key)
+                selected.append(heading)
+                if len(selected) >= needed:
+                    break
+            else:
+                fallback.append(heading)
+
+        if len(selected) < needed:
+            selected.extend(fallback[: needed - len(selected)])
+
+        for heading in selected:
             targets.append((skill_id, heading))
-            if len(seen_headings) >= needed:
-                break
     return targets
 
 
@@ -199,19 +246,20 @@ async def node_plan(state: CardBuildState, deps: CardBuildDeps) -> CardBuildStat
 
 
 async def node_retrieve(state: CardBuildState, deps: CardBuildDeps) -> CardBuildState:
-    """Hybrid search filtered by heading_path -> rerank top-5 -> relax if top-1 < tau."""
+    """Hybrid search by heading_path -> rerank top-5 -> relax if top-1 < tau or <2 chunks."""
     skill_id = state["skill_id"]
     heading_path = state["heading_path"]
     target_tier = state.get("tier", deps.config.target_tier)
     target_split = state.get("split", deps.config.target_split)
 
     query = f"{skill_id} {heading_path}".strip()
+    used_heading = heading_path
     expansion = await retrieve_with_expansion(
         query=query,
         retriever=deps.retriever,
         reranker=deps.reranker,
         skill_ids=[skill_id],
-        heading_prefix=heading_path,
+        heading_prefix=used_heading,
         tau=deps.config.tau,
         rrf_top_k=deps.config.rrf_top_k,
         rerank_top_n=deps.config.rerank_top_n,
@@ -223,13 +271,48 @@ async def node_retrieve(state: CardBuildState, deps: CardBuildDeps) -> CardBuild
         if c.tier == target_tier and _matches_split(c.split, target_split)
     ][: deps.config.max_chunks_for_draft]
 
-    if not filtered or expansion.top_score < deps.config.min_score:
+    # Relax heading_prefix up to 2 parent levels (never shorter than 2 segments: "skill > X")
+    for _ in range(2):
+        if len(filtered) >= 2:
+            break
+        relaxed = _relax_heading_prefix(used_heading)
+        if relaxed is None:
+            break
+        used_heading = relaxed
+        expansion = await retrieve_with_expansion(
+            query=query,
+            retriever=deps.retriever,
+            reranker=deps.reranker,
+            skill_ids=[skill_id],
+            heading_prefix=used_heading,
+            tau=deps.config.tau,
+            rrf_top_k=deps.config.rrf_top_k,
+            rerank_top_n=deps.config.rerank_top_n,
+        )
+        filtered = [
+            c
+            for c in expansion.chunks
+            if c.tier == target_tier and _matches_split(c.split, target_split)
+        ][: deps.config.max_chunks_for_draft]
+
+    if len(filtered) < 2:
+        return {
+            "chunks": filtered,
+            "retrieval_heading": used_heading,
+            "expansion_stage": expansion.stage,
+            "top_score": expansion.top_score,
+            "skip_reason": "too_few_chunks",
+            "status": "skipped",
+        }
+
+    if expansion.top_score < deps.config.min_score:
         reason = (
             f"weak_retrieval(stage={expansion.stage}, "
             f"top_score={expansion.top_score:.3f}, chunks={len(filtered)})"
         )
         return {
             "chunks": filtered,
+            "retrieval_heading": used_heading,
             "expansion_stage": expansion.stage,
             "top_score": expansion.top_score,
             "skip_reason": reason,
@@ -238,16 +321,74 @@ async def node_retrieve(state: CardBuildState, deps: CardBuildDeps) -> CardBuild
 
     return {
         "chunks": filtered,
+        "retrieval_heading": used_heading,
         "expansion_stage": expansion.stage,
         "top_score": expansion.top_score,
         "skip_reason": None,
     }
 
 
+def _normalize_for_quote_match(text: str) -> str:
+    cleaned = _MD_TABLE_SEP_RE.sub(" ", text.lower())
+    cleaned = _MD_SYNTAX_RE.sub(" ", cleaned)
+    cleaned = _NON_ALNUM_RE.sub(" ", cleaned)
+    return cleaned.strip()
+
+
+def _quote_matches_chunk(norm_quote: str, chunk_text: str) -> bool:
+    if not norm_quote:
+        return False
+    norm_chunk = _normalize_for_quote_match(chunk_text)
+    if norm_quote in norm_chunk:
+        return True
+    quote_tokens = [tok for tok in norm_quote.split() if len(tok) >= 2]
+    if not quote_tokens:
+        return False
+    chunk_token_set = {tok for tok in norm_chunk.split() if len(tok) >= 2}
+    matched = sum(1 for tok in quote_tokens if tok in chunk_token_set)
+    return (matched / len(quote_tokens)) >= 0.80
+
+
+def is_valid_evidence_quote(
+    evidence_quote: str,
+    chunk_ids: Sequence[str],
+    chunk_map: Mapping[str, str],
+) -> bool:
+    """Check if evidence_quote matches any cited chunk (normalized substring or >=80% tokens)."""
+    norm_quote = _normalize_for_quote_match(evidence_quote)
+    if not norm_quote:
+        return False
+    return any(
+        _quote_matches_chunk(norm_quote, chunk_map[cid])
+        for cid in chunk_ids
+        if cid in chunk_map
+    )
+
+
+def _find_matching_chunk_id(
+    evidence_quote: str,
+    chunk_ids: Sequence[str],
+    chunk_map: Mapping[str, str],
+) -> str | None:
+    norm_quote = _normalize_for_quote_match(evidence_quote)
+    if not norm_quote:
+        return None
+    for cid in chunk_ids:
+        if cid in chunk_map and _quote_matches_chunk(norm_quote, chunk_map[cid]):
+            return cid
+    cited_set = set(chunk_ids)
+    for cid, text in chunk_map.items():
+        if cid not in cited_set and _quote_matches_chunk(norm_quote, text):
+            return cid
+    return None
+
+
 def _parse_draft_payload(
     payload: dict[str, Any],
     allowed_chunk_ids: set[str],
     max_nuggets: int,
+    *,
+    chunk_map: Mapping[str, str] | None = None,
 ) -> tuple[str, int, list[DraftNuggetPayload]]:
     question = str(payload.get("question_text", "")).strip()
     raw_diff = payload.get("difficulty", 3)
@@ -259,7 +400,9 @@ def _parse_draft_payload(
     raw_nuggets = payload.get("nuggets", [])
     nuggets: list[DraftNuggetPayload] = []
     if isinstance(raw_nuggets, list):
-        for item in raw_nuggets[:max_nuggets]:
+        for item in raw_nuggets:
+            if len(nuggets) >= max_nuggets:
+                break
             if not isinstance(item, dict):
                 continue
             text = str(item.get("text", "")).strip()
@@ -274,6 +417,16 @@ def _parse_draft_payload(
                 for cid in (raw_cids if isinstance(raw_cids, list) else [])
                 if str(cid) in allowed_chunk_ids
             ]
+            evidence_quote = str(item.get("evidence_quote", "")).strip()
+            if chunk_map is not None:
+                matched_cid = _find_matching_chunk_id(evidence_quote, chunk_ids, chunk_map)
+                if matched_cid is not None:
+                    if matched_cid not in chunk_ids:
+                        chunk_ids.append(matched_cid)
+                else:
+                    evidence_quote = ""
+            if not chunk_ids:
+                continue
             probe_q = str(item.get("probe_question", "")).strip()
             diagnose_q = str(item.get("diagnose_question", "")).strip()
             nuggets.append(
@@ -283,6 +436,7 @@ def _parse_draft_payload(
                     chunk_ids=chunk_ids,
                     probe_question=probe_q,
                     diagnose_question=diagnose_q,
+                    evidence_quote=evidence_quote,
                 )
             )
     return question, difficulty, nuggets
@@ -307,10 +461,12 @@ async def node_draft(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
         max_tokens=1536,
     )
     allowed_ids = {c.chunk_id for c in chunks}
+    chunk_map = {c.chunk_id: c.index_text for c in chunks}
     question, difficulty, nuggets = _parse_draft_payload(
         payload,
         allowed_ids,
         deps.config.max_nuggets,
+        chunk_map=chunk_map,
     )
     total_cost = state.get("cost_usd", 0.0) + cost.estimated_cost_usd
     if not question or len(nuggets) < deps.config.min_nuggets:
@@ -377,14 +533,27 @@ async def node_dedup(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
 
 
 async def node_verify(state: CardBuildState, deps: CardBuildDeps) -> CardBuildState:
-    """L3 verify each nugget + probe + diagnose against cited chunks + code term check."""
-    chunk_map = {c.chunk_id: c.index_text for c in state.get("chunks", [])}
+    """L3 verify all nuggets, probes, and diagnoses of a card in ONE batched call."""
+    chunks = state.get("chunks", [])
+    chunk_map = {c.chunk_id: c.index_text for c in chunks}
+    evidence = [c.index_text for c in chunks]
+    draft_nuggets = state.get("draft_nuggets", [])
     total_cost = state.get("cost_usd", 0.0)
-    verified_list: list[VerifiedNuggetPayload] = []
 
-    for nugget in state.get("draft_nuggets", []):
-        evidence = [chunk_map[cid] for cid in nugget["chunk_ids"] if cid in chunk_map]
-        if not evidence:
+    if not draft_nuggets:
+        return {"verified_nuggets": [], "cost_usd": total_cost}
+
+    results, cost = await deps.verifier.verify_card(
+        question=state.get("draft_question", ""),
+        nuggets=draft_nuggets,
+        evidence=evidence,
+    )
+    total_cost += cost.estimated_cost_usd
+
+    verified_list: list[VerifiedNuggetPayload] = []
+    for idx, nugget in enumerate(draft_nuggets):
+        cited = [chunk_map[cid] for cid in nugget["chunk_ids"] if cid in chunk_map]
+        if not cited:
             verified_list.append(
                 VerifiedNuggetPayload(
                     **nugget,
@@ -392,53 +561,36 @@ async def node_verify(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
                     term_overlap_ok=False,
                     probe_verified=False,
                     diagnose_verified=False,
+                    reason="no valid cited chunks",
                 )
             )
             continue
 
-        term_ok = has_term_overlap(nugget["text"], evidence)
-        l3_verdict, cost = await deps.verifier.verify_nugget(
-            nugget_text=nugget["text"],
-            evidence_texts=evidence,
+        res = results[idx] if idx < len(results) else {}
+        raw_verdict = res.get("verdict", "unsupported")
+        verdict_val = (
+            raw_verdict.value
+            if isinstance(raw_verdict, L3Verdict)
+            else str(raw_verdict).strip().lower()
         )
-        total_cost += cost.estimated_cost_usd
+        if verdict_val not in ("supported", "contradicted", "insufficient", "unsupported"):
+            verdict_val = "unsupported"
 
-        verdict_val = l3_verdict.value
-        if verdict_val == "supported":
-            mapped_verdict = "supported" if term_ok else "unsupported"
-        elif verdict_val in ("contradicted", "insufficient", "unsupported"):
-            mapped_verdict = verdict_val
-        else:
-            mapped_verdict = "unsupported"
-
-        probe_ok = True
-        if nugget["probe_question"]:
-            pv, pcost = await deps.verifier.verify_nugget(
-                nugget_text=nugget["probe_question"],
-                evidence_texts=evidence,
-            )
-            total_cost += pcost.estimated_cost_usd
-            probe_ok = pv.value == "supported"
-
-        diag_ok = True
-        if nugget["diagnose_question"]:
-            dv, dcost = await deps.verifier.verify_nugget(
-                nugget_text=nugget["diagnose_question"],
-                evidence_texts=evidence,
-            )
-            total_cost += dcost.estimated_cost_usd
-            diag_ok = dv.value == "supported"
-
-        if mapped_verdict == "supported" and (not probe_ok or not diag_ok):
-            mapped_verdict = "insufficient"
+        # Keyword overlap is a diagnostic flag only; never downgrades verdict.
+        term_ok = has_term_overlap(nugget["text"], cited)
+        # Bad probe/diagnose marks only that question for fix; never downgrades the nugget.
+        probe_ok = True if not nugget["probe_question"] else bool(res.get("probe_ok", True))
+        diag_ok = True if not nugget["diagnose_question"] else bool(res.get("diagnose_ok", True))
+        reason = str(res.get("reason", "")).strip()
 
         verified_list.append(
             VerifiedNuggetPayload(
                 **nugget,
-                verdict=mapped_verdict,
+                verdict=verdict_val,
                 term_overlap_ok=term_ok,
                 probe_verified=probe_ok,
                 diagnose_verified=diag_ok,
+                reason=reason,
             )
         )
 
@@ -530,21 +682,73 @@ async def node_revise(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
                     combined = [*combined[:-1], reranked_new[0]]
                 chunks = combined
 
-    issues = [
-        f"- [{n['verdict']}] {n['text']}"
-        for n in state.get("verified_nuggets", [])
-        if n["verdict"] != "supported"
+    verified_nuggets = state.get("verified_nuggets", [])
+    kept_nuggets: list[DraftNuggetPayload] = [
+        DraftNuggetPayload(
+            text=n["text"],
+            importance=n["importance"],
+            chunk_ids=list(n["chunk_ids"]),
+            probe_question=n["probe_question"],
+            diagnose_question=n["diagnose_question"],
+            evidence_quote=n.get("evidence_quote", ""),
+        )
+        for n in verified_nuggets
+        if n["verdict"] == "supported"
     ]
+    failed_nuggets = [n for n in verified_nuggets if n["verdict"] != "supported"]
+    needed = max(0, deps.config.max_nuggets - len(kept_nuggets))
+
+    existing_question = state.get("draft_question", "")
+    question_flagged = bool(state.get("raw_metadata", {}).get("question_flagged", False))
+
+    issues: list[str] = []
+    for n in verified_nuggets:
+        reason_suffix = f" (reason: {n['reason']})" if n.get("reason") else ""
+        if n["verdict"] != "supported":
+            issues.append(f"- [{n['verdict']}] {n['text']}{reason_suffix}")
+        elif not n.get("probe_verified", True) or not n.get("diagnose_verified", True):
+            bad_qs = [
+                q
+                for q, ok in (
+                    ("probe_question", n.get("probe_verified", True)),
+                    ("diagnose_question", n.get("diagnose_verified", True)),
+                )
+                if not ok
+            ]
+            issues.append(
+                f"- [fix {'+'.join(bad_qs)}] {n['text']}{reason_suffix}"
+            )
     feedback = (
-        f"Route={route}. Fix or replace these nuggets using ONLY the provided chunks:\n"
+        f"Route={route}. Fix or replace these nuggets/questions using ONLY the provided chunks:\n"
         + "\n".join(issues)
     )
+
+    if needed == 0:
+        return {
+            "chunks": chunks,
+            "draft_question": existing_question,
+            "draft_difficulty": state.get("draft_difficulty", 3),
+            "draft_nuggets": kept_nuggets,
+            "route_decision": route,
+            "revision_count": state.get("revision_count", 0) + 1,
+            "revision_feedback": feedback,
+            "cost_usd": state.get("cost_usd", 0.0),
+        }
+
+    failed_chunk_ids = {cid for n in failed_nuggets for cid in n.get("chunk_ids", [])}
+    preferred_chunks = [c for c in chunks if c.chunk_id not in failed_chunk_ids]
+    other_chunks = [c for c in chunks if c.chunk_id in failed_chunk_ids]
+    ordered_chunks = [*preferred_chunks, *other_chunks]
 
     user_prompt = build_draft_user_prompt(
         skill_id=skill_id,
         heading_path=heading_path,
-        chunks=chunks,
+        chunks=ordered_chunks,
         revision_feedback=feedback,
+        replacement_count=needed,
+        kept_nuggets=[n["text"] for n in kept_nuggets],
+        preferred_chunk_ids=[c.chunk_id for c in preferred_chunks],
+        existing_question="" if question_flagged else existing_question,
     )
     payload, cost = await deps.llm.generate_json(
         system_prompt=L2_DRAFT_SYSTEM_PROMPT,
@@ -552,17 +756,29 @@ async def node_revise(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
         model_id=deps.config.l2_model_id,
         max_tokens=1536,
     )
-    allowed_ids = {c.chunk_id for c in chunks}
-    question, difficulty, nuggets = _parse_draft_payload(
+    allowed_ids = {c.chunk_id for c in ordered_chunks}
+    chunk_map = {c.chunk_id: c.index_text for c in ordered_chunks}
+    new_question, difficulty, new_nuggets = _parse_draft_payload(
         payload,
         allowed_ids,
-        deps.config.max_nuggets,
+        needed,
+        chunk_map=chunk_map,
+    )
+    kept_texts = {_normalize_for_quote_match(n["text"]) for n in kept_nuggets}
+    deduped_new = [
+        n for n in new_nuggets if _normalize_for_quote_match(n["text"]) not in kept_texts
+    ]
+    merged_nuggets = [*kept_nuggets, *deduped_new][: deps.config.max_nuggets]
+    final_question = (
+        (new_question or existing_question)
+        if question_flagged
+        else (existing_question or new_question)
     )
     return {
-        "chunks": chunks,
-        "draft_question": question or state.get("draft_question", ""),
-        "draft_difficulty": difficulty,
-        "draft_nuggets": nuggets,
+        "chunks": ordered_chunks,
+        "draft_question": final_question,
+        "draft_difficulty": state.get("draft_difficulty", difficulty),
+        "draft_nuggets": merged_nuggets,
         "route_decision": route,
         "revision_count": state.get("revision_count", 0) + 1,
         "revision_feedback": feedback,
@@ -577,7 +793,8 @@ async def node_store(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
         n for n in state.get("verified_nuggets", []) if n["verdict"] == "supported"
     ]
     if len(supported) < deps.config.min_nuggets:
-        return {"status": "dropped", "skip_reason": "fewer_than_min_verified_nuggets"}
+        reason = "fewer_than_min_verified_nuggets"
+        return {"status": "dropped", "skip_reason": reason, "drop_reason": reason}
 
     main_card_id = f"card_{uuid.uuid4().hex[:12]}"
     nugget_models: list[Nugget] = []
@@ -601,7 +818,7 @@ async def node_store(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
                 verdict=L3Verdict.SUPPORTED,
             )
         )
-        if item["probe_question"]:
+        if item["probe_question"] and item.get("probe_verified", True):
             child_cards.append(
                 Card(
                     card_id=f"probe_{uuid.uuid4().hex[:12]}",
@@ -612,7 +829,7 @@ async def node_store(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
                     parent_card_id=main_card_id,
                 )
             )
-        if item["diagnose_question"]:
+        if item["diagnose_question"] and item.get("diagnose_verified", True):
             child_cards.append(
                 Card(
                     card_id=f"diag_{uuid.uuid4().hex[:12]}",
@@ -638,18 +855,31 @@ async def node_store(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
     for child in child_cards:
         await deps.card_bank.save_card(child)
 
+    raw_metadata = dict(state.get("raw_metadata", {}))
+    raw_metadata["evidence_quotes"] = [n.get("evidence_quote", "") for n in supported]
     return {
         "stored_cards": [main_card, *child_cards],
         "route_decision": "store",
         "status": "stored",
+        "raw_metadata": raw_metadata,
     }
 
 
 async def node_drop(state: CardBuildState, deps: CardBuildDeps) -> CardBuildState:
     """Terminal node when a card fails verification or has < min_nuggets."""
-    _ = deps
+    verified = state.get("verified_nuggets", [])
+    supported_count = sum(1 for n in verified if n["verdict"] == "supported")
+    reason = (
+        state.get("drop_reason")
+        or state.get("skip_reason")
+        or (
+            f"dropped_after_verify(supported={supported_count}, "
+            f"min={deps.config.min_nuggets}, total={len(verified)})"
+        )
+    )
     return {
         "route_decision": "drop",
         "status": "dropped",
-        "skip_reason": state.get("skip_reason") or "dropped_after_verify",
+        "skip_reason": reason,
+        "drop_reason": reason,
     }

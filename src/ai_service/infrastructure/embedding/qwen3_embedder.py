@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import math
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,8 @@ class Qwen3CpuEmbedder:
         self._max_seq_length = max_seq_length
         self._model_id = model_id or f"qwen3-0.6b-d{dim}"
         self._model: Any = None
+        self._load_lock = threading.Lock()
+        self._infer_lock = threading.Lock()
 
     @property
     def model_id(self) -> str:
@@ -61,14 +64,17 @@ class Qwen3CpuEmbedder:
         return self._dim
 
     def load(self) -> None:
-        """Load the SentenceTransformer model once into CPU memory."""
+        """Load the SentenceTransformer model once into CPU memory (thread-safe)."""
         if self._model is not None:
             return
-        from sentence_transformers import SentenceTransformer
+        with self._load_lock:
+            if self._model is not None:
+                return
+            from sentence_transformers import SentenceTransformer
 
-        model = SentenceTransformer(self._model_path, device="cpu")
-        model.max_seq_length = self._max_seq_length
-        self._model = model
+            model = SentenceTransformer(self._model_path, device="cpu")
+            model.max_seq_length = self._max_seq_length
+            self._model = model
 
     def warmup(self) -> None:
         """Load the model and run a dummy encode to warm up CPU inference."""
@@ -79,13 +85,14 @@ class Qwen3CpuEmbedder:
         if not texts:
             return []
         self.load()
-        raw = self._model.encode(
-            texts,
-            batch_size=self._batch_size,
-            convert_to_numpy=True,
-            normalize_embeddings=False,
-            show_progress_bar=False,
-        )
+        with self._infer_lock:
+            raw = self._model.encode(
+                texts,
+                batch_size=self._batch_size,
+                convert_to_numpy=True,
+                normalize_embeddings=False,
+                show_progress_bar=False,
+            )
         normed = truncate_and_normalize(raw, dim=self._dim)
         return [row.tolist() for row in normed]
 

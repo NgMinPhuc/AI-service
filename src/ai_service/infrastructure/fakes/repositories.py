@@ -123,6 +123,13 @@ class FakeJobRepository:
         items.sort(key=lambda it: it.target_key)
         return items
 
+    async def list_all_target_keys(self) -> set[str]:
+        return {
+            target_key
+            for job_items in self._items.values()
+            for target_key in job_items
+        }
+
 
 class FakeTraceRepository:
     """In-memory TraceRepository tracking turn traces and daily LLM cost."""

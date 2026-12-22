@@ -33,16 +33,16 @@ def test_pilot30_yaml_valid_and_matches_taxonomy() -> None:
 
     models = pilot["models"]
     assert models["l2_model_id"] == "global.anthropic.claude-haiku-4-5-20251001-v1:0"
-    assert models["l3_model_id"] == "apac.amazon.nova-pro-v1:0"
+    assert models["l3_model_id"] == "openai.gpt-oss-120b-1:0"
     assert models["rerank_model_id"] == "amazon.rerank-v1:0"
-    assert models["aws_region"] == "ap-northeast-1"
+    assert models["aws_region"] == "ap-southeast-2"
     assert pilot["tier"] == 1
     assert pilot["split"] == "all"
 
 
-def test_card_build_config_defaults_to_haiku_45() -> None:
+def test_card_build_config_defaults_to_deepseek() -> None:
     cfg = CardBuildConfig()
-    assert cfg.l2_model_id == "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+    assert cfg.l2_model_id == "deepseek.v3.2"
 
 
 def test_card_build_report_metrics() -> None:
@@ -100,10 +100,11 @@ def test_cli_build_cards_dry_run_with_pilot30_config(
     assert payload["dry_run"] is True
     assert payload["skills_count"] == 30
     assert payload["skills"][0] == "javascript"
-    assert payload["l2_model_id"] == "global.anthropic.claude-haiku-4-5-20251001-v1:0"
-    assert payload["l3_model_id"] == "apac.amazon.nova-pro-v1:0"
+    assert payload["l2_model_id"] == "deepseek.v3.2"
+    assert payload["l3_model_id"] == "openai.gpt-oss-120b-1:0"
+    assert payload["verifier_model_id"] == "openai.gpt-oss-120b-1:0"
     assert payload["rerank_model_id"] == "amazon.rerank-v1:0"
-    assert payload["aws_region"] == "ap-northeast-1"
+    assert payload["aws_region"] == "ap-southeast-2"
     assert payload["tier"] == 1
     assert payload["split"] == "all"
 

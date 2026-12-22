@@ -30,9 +30,13 @@ DEFAULT_MODEL_PRICING: dict[str, ModelPrice] = {
         input_per_1k_usd=0.0030,
         output_per_1k_usd=0.0150,
     ),
-    "amazon.nova-pro-v1:0": ModelPrice(
-        input_per_1k_usd=0.0008,
-        output_per_1k_usd=0.0032,
+    "openai.gpt-oss-120b-1:0": ModelPrice(
+        input_per_1k_usd=0.00015,
+        output_per_1k_usd=0.00062,
+    ),
+    "deepseek.v3.2": ModelPrice(
+        input_per_1k_usd=0.00064,
+        output_per_1k_usd=0.00191,
     ),
     "amazon.rerank-v1:0": ModelPrice(
         per_1k_searches_usd=1.0,
@@ -42,9 +46,6 @@ DEFAULT_MODEL_PRICING: dict[str, ModelPrice] = {
     ),
     "bedrock.guardrail": ModelPrice(
         per_1k_searches_usd=0.75,
-    ),
-    "jev.noul": ModelPrice(
-        per_1k_searches_usd=0.5,
     ),
 }
 

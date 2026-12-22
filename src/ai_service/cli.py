@@ -18,6 +18,11 @@ from ai_service.infrastructure.config import Settings
 from ai_service.infrastructure.embedding.parity import verify_kaggle_parity
 from ai_service.infrastructure.postgres.kb_loader import load_kb_to_postgres
 
+# Offline card build is not latency-bound, but new accounts get low, non-adjustable
+# Bedrock RPM (gpt-oss-120b 100, Haiku 10). Back off longer on throttling instead of failing items.
+OFFLINE_BEDROCK_MAX_ATTEMPTS = 8
+OFFLINE_BEDROCK_MAX_DELAY_SECONDS = 30.0
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -119,6 +124,21 @@ def _build_parser() -> argparse.ArgumentParser:
     build_cmd.add_argument("--split", type=str, default=None)
     build_cmd.add_argument("--tier", type=int, default=None)
     build_cmd.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="Max concurrent targets to process in build-cards (default: 1).",
+    )
+    build_cmd.add_argument(
+        "--until-complete",
+        type=int,
+        default=1,
+        help=(
+            "Run up to N build-cards passes, stopping early when all skills "
+            "are complete or a pass stores 0 cards (default: 1)."
+        ),
+    )
+    build_cmd.add_argument(
         "--dry-run",
         action="store_true",
         help="Print resolved skill list and config without invoking paid Bedrock APIs.",
@@ -172,6 +192,163 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+async def run_build_cards_passes(
+    *,
+    runner: Any,
+    card_bank: Any,
+    job_repo: Any,
+    skill_chunks: dict[str, list[Any]],
+    skills: list[str],
+    cards_per_skill: int,
+    target_tier: int,
+    target_split: str | None,
+    job_id: str | None = None,
+    max_budget_usd: float = 1.0,
+    predictions_path: Path | None = None,
+    concurrency: int = 1,
+    until_complete: int = 1,
+) -> dict[str, object]:
+    """Run up to `until_complete` build-cards passes, excluding previously attempted targets."""
+    from ai_service.application.card_build.nodes import plan_targets
+    from ai_service.application.card_build.runner import parse_target_key
+    from ai_service.domain.models import CardKind
+
+    max_passes = max(1, until_complete)
+    passes: list[dict[str, object]] = []
+    reports: list[Any] = []
+    remaining_budget = max_budget_usd
+    stop_reason = "max_passes_reached"
+
+    for pass_num in range(1, max_passes + 1):
+        existing_counts: dict[str, int] = {}
+        for skill_id in skills:
+            _, count = await card_bank.list_cards(
+                skill_id=skill_id,
+                kind=CardKind.MAIN,
+                include_rejected=False,
+                limit=1,
+                offset=0,
+            )
+            existing_counts[skill_id] = count
+
+        if all(existing_counts.get(s, 0) >= cards_per_skill for s in skills):
+            stop_reason = "all_skills_complete"
+            break
+
+        raw_keys = await job_repo.list_all_target_keys()
+        exclude_targets: set[tuple[str, str]] = set()
+        for key in raw_keys:
+            parsed = parse_target_key(key)
+            if parsed is not None:
+                exclude_targets.add(parsed)
+
+        targets = plan_targets(
+            skill_chunks=skill_chunks,
+            existing_counts=existing_counts,
+            cards_per_skill=cards_per_skill,
+            target_tier=target_tier,
+            target_split=target_split,
+            exclude_targets=exclude_targets,
+        )
+        if not targets:
+            stop_reason = "no_remaining_targets"
+            break
+
+        pass_job_id = (
+            job_id if (job_id is None or pass_num == 1) else f"{job_id}_p{pass_num}"
+        )
+        report = await runner.run(
+            targets=targets,
+            job_id=pass_job_id,
+            max_budget_usd=remaining_budget,
+            cards_per_skill=cards_per_skill,
+            predictions_path=predictions_path,
+            concurrency=concurrency,
+        )
+        reports.append(report)
+        remaining_budget = max(0.0, remaining_budget - report.total_cost_usd)
+
+        pass_summary: dict[str, object] = asdict(report)
+        pass_summary["pass"] = pass_num
+        pass_summary["status"] = report.status.value
+        pass_summary["pass_rate"] = round(report.pass_rate, 4)
+        pass_summary["avg_nuggets_per_card"] = round(report.avg_nuggets_per_card, 4)
+        pass_summary["cost_per_card_usd"] = round(report.cost_per_card_usd, 6)
+        passes.append(pass_summary)
+
+        if report.budget_exceeded:
+            stop_reason = "budget_exceeded"
+            break
+        if report.cards_created == 0:
+            stop_reason = "no_progress"
+            break
+
+    if not passes:
+        return {
+            "job_id": job_id,
+            "total_targets": 0,
+            "processed_targets": 0,
+            "skipped_resumed": 0,
+            "cards_created": 0,
+            "cards_verified": 0,
+            "cards_merged": 0,
+            "cards_dropped": 0,
+            "items_skipped_weak": 0,
+            "failed_items": 0,
+            "total_nuggets": 0,
+            "total_cost_usd": 0.0,
+            "budget_exceeded": False,
+            "status": "completed",
+            "pass_rate": 0.0,
+            "avg_nuggets_per_card": 0.0,
+            "cost_per_card_usd": 0.0,
+            "passes_run": 0,
+            "stop_reason": stop_reason,
+            "passes": passes,
+        }
+
+    last_report = reports[-1]
+    total_targets = sum(int(r.total_targets) for r in reports)
+    processed_targets = sum(int(r.processed_targets) for r in reports)
+    skipped_resumed = sum(int(r.skipped_resumed) for r in reports)
+    cards_created = sum(int(r.cards_created) for r in reports)
+    cards_verified = sum(int(r.cards_verified) for r in reports)
+    cards_merged = sum(int(r.cards_merged) for r in reports)
+    cards_dropped = sum(int(r.cards_dropped) for r in reports)
+    items_skipped_weak = sum(int(r.items_skipped_weak) for r in reports)
+    failed_items = sum(int(r.failed_items) for r in reports)
+    total_nuggets = sum(int(r.total_nuggets) for r in reports)
+    total_cost_usd = sum(float(r.total_cost_usd) for r in reports)
+    budget_exceeded = any(bool(r.budget_exceeded) for r in reports)
+
+    pass_rate = cards_verified / processed_targets if processed_targets > 0 else 0.0
+    avg_nuggets = total_nuggets / cards_created if cards_created > 0 else 0.0
+    cost_per_card = total_cost_usd / cards_created if cards_created > 0 else 0.0
+
+    return {
+        "job_id": last_report.job_id,
+        "total_targets": total_targets,
+        "processed_targets": processed_targets,
+        "skipped_resumed": skipped_resumed,
+        "cards_created": cards_created,
+        "cards_verified": cards_verified,
+        "cards_merged": cards_merged,
+        "cards_dropped": cards_dropped,
+        "items_skipped_weak": items_skipped_weak,
+        "failed_items": failed_items,
+        "total_nuggets": total_nuggets,
+        "total_cost_usd": total_cost_usd,
+        "budget_exceeded": budget_exceeded,
+        "status": last_report.status.value,
+        "pass_rate": round(pass_rate, 4),
+        "avg_nuggets_per_card": round(avg_nuggets, 4),
+        "cost_per_card_usd": round(cost_per_card, 6),
+        "passes_run": len(passes),
+        "stop_reason": stop_reason,
+        "passes": passes,
+    }
+
+
 async def _run_build_cards_live(
     *,
     settings: Settings,
@@ -181,17 +358,18 @@ async def _run_build_cards_live(
     max_budget_usd: float,
     target_tier: int,
     target_split: str | None,
+    predictions_path: Path | None = None,
+    concurrency: int = 1,
+    until_complete: int = 1,
 ) -> dict[str, object]:
     """Build real dependencies from Settings and execute CardBuildRunner."""
     from psycopg_pool import AsyncConnectionPool
 
-    from ai_service.application.card_build.nodes import CardBuildDeps, plan_targets
+    from ai_service.application.card_build.nodes import CardBuildDeps
     from ai_service.application.card_build.runner import CardBuildRunner
     from ai_service.application.card_build.state import CardBuildConfig
-    from ai_service.domain.models import CardKind
     from ai_service.domain.ports import Embedder, LLMClient, Reranker, VerifierClient
     from ai_service.infrastructure.bedrock.claude import BedrockClaudeClient
-    from ai_service.infrastructure.bedrock.reranker import CohereReranker
     from ai_service.infrastructure.bedrock.verifier import BedrockVerifierClient
     from ai_service.infrastructure.cost.tracker import CostTracker
     from ai_service.infrastructure.embedding.qwen3_embedder import (
@@ -200,13 +378,13 @@ async def _run_build_cards_live(
     from ai_service.infrastructure.embedding.qwen3_embedder import Qwen3CpuEmbedder
     from ai_service.infrastructure.fakes.models import (
         FakeLLMClient,
-        FakeReranker,
         FakeVerifierClient,
     )
     from ai_service.infrastructure.postgres.card_bank import PostgresCardBank
     from ai_service.infrastructure.postgres.job_repo import PostgresJobRepository
     from ai_service.infrastructure.postgres.kb_repo import PostgresKbRepository
     from ai_service.infrastructure.postgres.trace_repo import PostgresTraceRepository
+    from ai_service.infrastructure.rerank import build_reranker
     from ai_service.infrastructure.retrieval.hybrid_retriever import HybridRetriever
 
     pool: AsyncConnectionPool[Any] = AsyncConnectionPool(
@@ -236,15 +414,7 @@ async def _run_build_cards_live(
         embedder_port: Embedder = embedder
         retriever = HybridRetriever(pool=pool, embedder=embedder)
 
-        reranker: Reranker
-        if settings.rerank_fake:
-            reranker = FakeReranker()
-        else:
-            reranker = CohereReranker(
-                region_name=settings.aws_region,
-                model_id=settings.rerank_model_id,
-                cost_tracker=cost_tracker,
-            )
+        reranker: Reranker = build_reranker(settings, cost_tracker=cost_tracker)
 
         llm_client: LLMClient
         if settings.llm_fake:
@@ -255,6 +425,8 @@ async def _run_build_cards_live(
                 l1_model_id=settings.l1_model_id,
                 l2_model_id=settings.l2_model_id,
                 cost_tracker=cost_tracker,
+                max_attempts=OFFLINE_BEDROCK_MAX_ATTEMPTS,
+                max_delay_seconds=OFFLINE_BEDROCK_MAX_DELAY_SECONDS,
             )
 
         verifier: VerifierClient
@@ -263,8 +435,10 @@ async def _run_build_cards_live(
         else:
             verifier = BedrockVerifierClient(
                 region_name=settings.aws_region,
-                model_id=settings.l3_model_id,
+                model_id=settings.verifier_model_id,
                 cost_tracker=cost_tracker,
+                max_attempts=OFFLINE_BEDROCK_MAX_ATTEMPTS,
+                max_delay_seconds=OFFLINE_BEDROCK_MAX_DELAY_SECONDS,
             )
 
         deps = CardBuildDeps(
@@ -286,38 +460,23 @@ async def _run_build_cards_live(
 
         skill_chunks = await kb_repo.get_skill_chunks(
             skills,
-            limit_per_skill=max(20, cards_per_skill * 4),
+            limit_per_skill=max(100, cards_per_skill * 20),
         )
-        existing_counts: dict[str, int] = {}
-        for skill_id in skills:
-            _, count = await card_bank.list_cards(
-                skill_id=skill_id,
-                kind=CardKind.MAIN,
-                include_rejected=False,
-                limit=1,
-                offset=0,
-            )
-            existing_counts[skill_id] = count
-
-        targets = plan_targets(
+        return await run_build_cards_passes(
+            runner=runner,
+            card_bank=card_bank,
+            job_repo=job_repo,
             skill_chunks=skill_chunks,
-            existing_counts=existing_counts,
+            skills=skills,
             cards_per_skill=cards_per_skill,
             target_tier=target_tier,
             target_split=target_split,
-        )
-        report = await runner.run(
-            targets=targets,
             job_id=job_id,
             max_budget_usd=max_budget_usd,
-            cards_per_skill=cards_per_skill,
+            predictions_path=predictions_path,
+            concurrency=concurrency,
+            until_complete=until_complete,
         )
-        payload = asdict(report)
-        payload["status"] = report.status.value
-        payload["pass_rate"] = round(report.pass_rate, 4)
-        payload["avg_nuggets_per_card"] = round(report.avg_nuggets_per_card, 4)
-        payload["cost_per_card_usd"] = round(report.cost_per_card_usd, 6)
-        return payload
     finally:
         await pool.close()
 
@@ -406,15 +565,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             "max_budget_usd": max_budget_usd,
             "tier": tier,
             "split": split,
+            "until_complete": max(1, args.until_complete),
             "l2_model_id": settings.l2_model_id,
             "l3_model_id": settings.l3_model_id,
+            "verifier_model_id": getattr(settings, "verifier_model_id", settings.l3_model_id),
             "rerank_model_id": getattr(settings, "rerank_model_id", ""),
             "aws_region": getattr(settings, "aws_region", ""),
         }
         if args.dry_run:
             print(json.dumps(summary, indent=2))
             return 0
-        is_fake_mode = settings.llm_fake and settings.verifier_fake and settings.rerank_fake
+        is_fake_mode = (
+            settings.llm_fake
+            and settings.verifier_fake
+            and settings.effective_rerank_provider == "fake"
+        )
         if not args.confirm_cost and not is_fake_mode:
             print(
                 json.dumps(
@@ -430,6 +595,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             )
             return 1
+        from eval.harness.run_store import RunStore
+
+        run_ctx = RunStore(args.output_dir).create_run(
+            config=summary,
+            run_id=args.run_id,
+            prefix="card_build",
+        )
         report_payload = asyncio.run(
             _run_build_cards_live(
                 settings=settings,
@@ -439,14 +611,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_budget_usd=max_budget_usd,
                 target_tier=tier,
                 target_split=split,
+                predictions_path=run_ctx.predictions_path,
+                concurrency=max(1, args.concurrency),
+                until_complete=max(1, args.until_complete),
             )
-        )
-        from eval.harness.run_store import RunStore
-
-        run_ctx = RunStore(args.output_dir).create_run(
-            config=summary,
-            run_id=args.run_id,
-            prefix="card_build",
         )
         run_ctx.write_metrics(report_payload)
         output = {
