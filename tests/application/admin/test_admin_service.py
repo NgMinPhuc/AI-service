@@ -316,9 +316,9 @@ async def test_list_cards_uuid_cursor_pagination_and_filters() -> None:
         skill_mapper=_make_skill_mapper(),
     )
 
-    # Invalid UUID cursor rejected
-    with pytest.raises(ValidationError, match="valid UUID"):
-        await service.list_cards(page_token="not-a-uuid")
+    # Invalid cursor shape rejected
+    with pytest.raises(ValidationError, match="Invalid page_token"):
+        await service.list_cards(page_token="bad cursor with spaces!")
 
     # Page 1
     p1 = await service.list_cards(page_size=2, skill_id="postgresql")
@@ -336,6 +336,43 @@ async def test_list_cards_uuid_cursor_pagination_and_filters() -> None:
     # Filter by kind
     probes = await service.list_cards(kind=CardKind.PROBE)
     assert len(probes.cards) == 2
+
+
+async def test_list_cards_card_id_cursor_pagination() -> None:
+    card_bank = FakeCardBank()
+    ids = ["card_0a1b2c3d4e5f", "card_1c327bfbd9cd", "card_2f9988776655"]
+    for i, cid in enumerate(ids):
+        await card_bank.save_card(
+            Card(
+                card_id=cid,
+                skill_ids=("postgresql",),
+                kind=CardKind.MAIN,
+                question_text=f"Question {i}",
+                difficulty=2,
+            )
+        )
+
+    service = AdminService(
+        kb_repo=FakeKbRepository(),
+        card_bank=card_bank,
+        job_repo=FakeJobRepository(),
+        embedder=FakeEmbedder(dimension=8),
+        chunker=MarkdownDocumentChunker(),
+        skill_mapper=_make_skill_mapper(),
+    )
+
+    p1 = await service.list_cards(page_size=2)
+    assert [c.card_id for c in p1.cards] == ids[:2]
+    assert p1.total_size == 3
+    assert p1.next_page_token == "card_1c327bfbd9cd"
+
+    p2 = await service.list_cards(page_size=2, page_token=p1.next_page_token)
+    assert [c.card_id for c in p2.cards] == ids[2:]
+    assert p2.total_size == 3
+    assert p2.next_page_token == ""
+
+    with pytest.raises(ValidationError, match="Invalid page_token"):
+        await service.list_cards(page_token="a" * 129)
 
 
 async def test_reject_card_idempotent_and_excluded_from_default_list() -> None:

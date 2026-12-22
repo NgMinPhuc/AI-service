@@ -238,3 +238,115 @@ async def test_build_report_record_with_fake_llm_and_proto_mapper() -> None:
     assert pb.record.admin_notes
     assert pb.record.disclaimer == DEFAULT_REPORT_DISCLAIMER
     assert list(pb.record.trace) == []
+
+
+@pytest.mark.asyncio
+async def test_build_report_record_zero_turns_makes_no_llm_call_and_returns_zero_score() -> None:
+    profile = CandidateProfile(
+        cv_id="cv-1",
+        jd_id="jd-1",
+        target_level=SkillLevel.MID,
+        cv_skill_ids=("postgresql", "docker"),
+        jd_skills=(
+            JdSkill(skill_id="postgresql", required_level=SkillLevel.MID, weight=0.6),
+            JdSkill(skill_id="docker", required_level=SkillLevel.MID, weight=0.4),
+        ),
+        gap_skill_ids=(),
+    )
+    state = SessionState(
+        schema_version=1,
+        session_id="sess-zero",
+        profile=profile,
+        skill_queue=("postgresql", "docker"),
+        current_skill_index=0,
+        out_of_kb_skill_ids=(),
+        skill_states={
+            "postgresql": SkillState(
+                skill_id="postgresql",
+                beta=BetaParams(alpha=4.0, beta=2.0),  # CV prior mean = 0.67
+                turns_asked=0,
+                current_difficulty=2,
+            ),
+            "docker": SkillState(
+                skill_id="docker",
+                beta=BetaParams(alpha=4.0, beta=2.0),
+                turns_asked=0,
+                current_difficulty=2,
+            ),
+        },
+        total_turns=0,
+        max_turns=15,
+        session_finished=True,
+    )
+    llm = _RecordingLLMClient([{"user_advice": "x", "recruiter_summary": "y", "admin_notes": "z"}])
+
+    report, record, cost = await build_report_record(state, llm_client=llm)
+
+    assert llm.calls == []
+    assert cost.prompt_tokens == 0
+    assert cost.completion_tokens == 0
+    assert report.overall_score == 0.0
+    assert report.skill_reports == ()
+    assert record.overall_score == 0.0
+    assert record.jd_fit_score == 0.0
+    assert record.strengths == ()
+    assert record.cv_contradictions == ()
+    assert "no interview questions were answered" in record.user_advice.lower()
+    assert "no interview questions were answered" in record.recruiter_summary.lower()
+    assert "0 answered turns" in record.admin_notes.lower()
+
+
+@pytest.mark.asyncio
+async def test_build_report_record_omits_unasked_skills_from_reports_and_average() -> None:
+    profile = CandidateProfile(
+        cv_id="cv-1",
+        jd_id="jd-1",
+        target_level=SkillLevel.MID,
+        cv_skill_ids=("postgresql", "docker"),
+        jd_skills=(
+            JdSkill(skill_id="postgresql", required_level=SkillLevel.MID, weight=0.5),
+            JdSkill(skill_id="docker", required_level=SkillLevel.MID, weight=0.5),
+        ),
+        gap_skill_ids=(),
+    )
+    state = SessionState(
+        schema_version=1,
+        session_id="sess-partial",
+        profile=profile,
+        skill_queue=("postgresql", "docker"),
+        current_skill_index=1,
+        out_of_kb_skill_ids=(),
+        skill_states={
+            "postgresql": SkillState(
+                skill_id="postgresql",
+                beta=BetaParams(alpha=8.0, beta=2.0),  # mean = 0.80
+                turns_asked=2,
+                current_difficulty=3,
+            ),
+            "docker": SkillState(
+                skill_id="docker",
+                beta=BetaParams(alpha=4.0, beta=2.0),  # unasked CV prior mean = 0.67
+                turns_asked=0,
+                current_difficulty=2,
+            ),
+        },
+        total_turns=2,
+        max_turns=15,
+        session_finished=True,
+    )
+    llm = _RecordingLLMClient(
+        [
+            {
+                "user_advice": "Keep practicing PostgreSQL.",
+                "recruiter_summary": "Assessed PostgreSQL only (0.80).",
+                "admin_notes": "2 turns completed.",
+            }
+        ]
+    )
+
+    report, record, _ = await build_report_record(state, llm_client=llm)
+
+    assert len(llm.calls) == 1
+    assert [sr.skill_id for sr in report.skill_reports] == ["postgresql"]
+    assert report.overall_score == pytest.approx(0.80)
+    assert record.overall_score == pytest.approx(0.80)

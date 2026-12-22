@@ -38,6 +38,7 @@ from ai_service.domain.models import (
 from ai_service.domain.ports import CardBank, Embedder, JobRepository, KbRepository
 
 _WORD_RE = re.compile(r"[a-z0-9][a-z0-9_+.#-]*", re.IGNORECASE)
+_CARD_ID_CURSOR_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 @dataclass(frozen=True)
@@ -425,13 +426,10 @@ class AdminService:
         )
 
         cursor = page_token.strip()
-        if cursor:
-            try:
-                uuid.UUID(cursor)
-            except ValueError as exc:
-                raise ValidationError(
-                    f"Invalid page_token {cursor!r}: must be a valid UUID"
-                ) from exc
+        if cursor and not _CARD_ID_CURSOR_RE.fullmatch(cursor):
+            raise ValidationError(
+                f"Invalid page_token {cursor!r}: must be 1-128 characters matching [A-Za-z0-9_-]"
+            )
 
         normalized_skill = skill_id.strip().lower() or None
         all_cards, total_size = await self._card_bank.list_cards(

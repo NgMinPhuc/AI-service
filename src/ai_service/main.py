@@ -60,7 +60,7 @@ from ai_service.infrastructure.postgres.job_repo import PostgresJobRepository
 from ai_service.infrastructure.postgres.kb_repo import PostgresKbRepository
 from ai_service.infrastructure.postgres.migrations import run_migrations
 from ai_service.infrastructure.postgres.trace_repo import PostgresTraceRepository
-from ai_service.infrastructure.rerank import build_reranker
+from ai_service.infrastructure.rerank import LocalCrossEncoderReranker, build_reranker
 from ai_service.infrastructure.retrieval.hybrid_retriever import HybridRetriever
 from ai_service.infrastructure.telemetry import OTelServerInterceptor, configure_telemetry
 
@@ -257,7 +257,7 @@ async def serve(settings: Settings | None = None) -> None:
         await mark_not_serving(server)
         await server.start()
 
-        # Readiness checks: DB connectivity + embedding model load & warmup (unless EMBED_FAKE=1)
+        # Readiness checks: DB connectivity + local model load & warmup
         await _check_db_ready(pool)
         if isinstance(embedder, Qwen3CpuEmbedder):
             logger.info(
@@ -265,6 +265,16 @@ async def serve(settings: Settings | None = None) -> None:
                 extra={"model_path": str(cfg.embed_model_path), "dim": cfg.embed_dim},
             )
             await asyncio.to_thread(embedder.warmup)
+        if isinstance(reranker, LocalCrossEncoderReranker):
+            logger.info(
+                "warming_up_rerank_model",
+                extra={
+                    "model_path": cfg.rerank_model_path,
+                    "max_length": cfg.rerank_max_length,
+                    "dtype": cfg.rerank_dtype,
+                },
+            )
+            await asyncio.to_thread(reranker.warmup)
 
         async def _resume_job(job: BuildJob) -> None:
             if job.job_type == BuildJobType.CARD_BANK:

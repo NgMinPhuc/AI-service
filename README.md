@@ -26,6 +26,7 @@ Defaults work for local dev; see `src/ai_service/infrastructure/config.py` for t
 | `AWS_REGION` | `ap-southeast-2` (Sydney; `au.`/`apac.`/`global.` profiles only) |
 | `CLAUDE_FAST_MODEL_ID` / `CARD_DRAFT_MODEL_ID` / `L3_MODEL_ID` | Bedrock models L1/L4/L5, L2, L3 (defaults: Haiku 4.5 `global.`, `deepseek.v3.2`, `openai.gpt-oss-120b-1:0`) |
 | `RERANK_PROVIDER` / `RERANK_MODEL_PATH` | `local` (bge-reranker-v2-m3, required in Sydney) or `bedrock` (default) |
+| `RERANK_MAX_LENGTH` / `RERANK_DTYPE` | Local reranker max tokens (`64`-`512`, default `256`) and dtype (`auto`\|`float32`\|`bfloat16`, default `auto`) |
 | `BEDROCK_GUARDRAIL_ID` / `BEDROCK_GUARDRAIL_VERSION` | AWS Bedrock Guardrails for G1 input guard |
 | `EMBED_MODEL_PATH` | Local path or HF repo for `Qwen3-Embedding-0.6B` |
 | `EMBED_FAKE` / `LLM_FAKE` / `VERIFIER_FAKE` / `RERANK_FAKE` / `GUARD_FAKE` | Set `true` for offline local dev |
