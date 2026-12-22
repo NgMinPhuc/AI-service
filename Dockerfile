@@ -13,17 +13,22 @@ WORKDIR /app
 RUN groupadd --gid 10001 appgroup \
     && useradd --uid 10001 --gid appgroup --shell /sbin/nologin --create-home appuser \
     && mkdir -p /models \
-    && chown -R appuser:appgroup /models
+    && chown -R appuser:appgroup /models /app
 
-COPY pyproject.toml README.md ./
-COPY src ./src
-COPY eval ./eval
-COPY migrations ./migrations
-COPY taxonomy ./taxonomy
+# Dependencies get their own layer: code changes neither reinstall nor re-download them.
+COPY pyproject.toml ./
+RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']))" > /tmp/requirements.txt \
+    && pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
 
-RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu . \
-    && chown -R appuser:appgroup /app
+COPY --chown=appuser:appgroup pyproject.toml README.md ./
+COPY --chown=appuser:appgroup src ./src
+COPY --chown=appuser:appgroup eval ./eval
+COPY --chown=appuser:appgroup migrations ./migrations
+COPY --chown=appuser:appgroup taxonomy ./taxonomy
+
+RUN pip install --no-cache-dir --no-deps .
 
 USER appuser
 
