@@ -20,7 +20,11 @@ def build_reranker(
     if provider == RerankProvider.FAKE:
         return FakeReranker()
     if provider == RerankProvider.LOCAL:
-        return LocalCrossEncoderReranker(model_path=settings.rerank_model_path)
+        return LocalCrossEncoderReranker(
+            model_path=settings.rerank_model_path,
+            max_length=settings.rerank_max_length,
+            dtype=settings.rerank_dtype,
+        )
     return CohereReranker(
         region_name=settings.aws_region,
         model_id=settings.rerank_model_id,

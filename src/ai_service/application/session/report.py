@@ -30,6 +30,17 @@ DEFAULT_REPORT_MODEL_ID = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
 DEFAULT_REPORT_MAX_TOKENS = 1024
 STRENGTH_SCORE_THRESHOLD = 0.70
 CV_CONTRADICTION_SCORE_THRESHOLD = 0.40
+NO_TURNS_USER_ADVICE = (
+    "No interview questions were answered in this session, so no skill assessment "
+    "or study recommendations could be generated."
+)
+NO_TURNS_RECRUITER_SUMMARY = (
+    "No interview questions were answered in this session. "
+    "Insufficient evidence to evaluate candidate skills."
+)
+NO_TURNS_ADMIN_NOTES = (
+    "Session ended with 0 answered turns; no skills were assessed and no LLM report was generated."
+)
 
 
 class ReportNarratives(BaseModel):
@@ -90,7 +101,7 @@ def build_report(
 
     for skill_id in state.skill_queue:
         skill_state = state.skill_states.get(skill_id)
-        if skill_state is None:
+        if skill_state is None or skill_state.turns_asked == 0:
             continue
 
         score = compute_skill_score(skill_state.beta, ci_level=cfg.ci_level)
@@ -177,9 +188,7 @@ def _extract_cv_contradictions(
     for sr in report.skill_reports:
         if sr.skill_id not in cv_skills:
             continue
-        contradicted_count = sum(
-            1 for ev in sr.nuggets if ev.label == NuggetLabel.CONTRADICTED
-        )
+        contradicted_count = sum(1 for ev in sr.nuggets if ev.label == NuggetLabel.CONTRADICTED)
         if contradicted_count > 0:
             contradictions.append(
                 f"{sr.skill_name}: {contradicted_count} contradicted concept(s) vs CV claim"
@@ -195,12 +204,8 @@ def _build_skill_summaries(report: SessionReportData) -> list[dict[str, Any]]:
     """Build non-PII, quote-free skill summaries for the L5 report prompt."""
     summaries: list[dict[str, Any]] = []
     for sr in report.skill_reports:
-        missing = [
-            ev.nugget_text for ev in sr.nuggets if ev.label == NuggetLabel.MISSING
-        ]
-        contradicted = [
-            ev.nugget_text for ev in sr.nuggets if ev.label == NuggetLabel.CONTRADICTED
-        ]
+        missing = [ev.nugget_text for ev in sr.nuggets if ev.label == NuggetLabel.MISSING]
+        contradicted = [ev.nugget_text for ev in sr.nuggets if ev.label == NuggetLabel.CONTRADICTED]
         covered_count = sum(1 for ev in sr.nuggets if ev.label == NuggetLabel.COVERED)
         summaries.append(
             {
@@ -251,7 +256,11 @@ async def build_report_record(
     recruiter_summary = ""
     admin_notes = ""
 
-    if llm_client is not None:
+    if report.total_turns == 0 or not report.skill_reports:
+        user_advice = NO_TURNS_USER_ADVICE
+        recruiter_summary = NO_TURNS_RECRUITER_SUMMARY
+        admin_notes = NO_TURNS_ADMIN_NOTES
+    elif llm_client is not None:
         user_prompt = build_report_user_prompt(
             session_id=report.session_id,
             overall_score=report.overall_score,

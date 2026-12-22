@@ -72,6 +72,16 @@ class Settings(BaseSettings):
         default="/models/bge-reranker-v2-m3",
         alias="RERANK_MODEL_PATH",
     )
+    rerank_max_length: int = Field(
+        default=256,
+        alias="RERANK_MAX_LENGTH",
+        ge=64,
+        le=512,
+    )
+    rerank_dtype: Literal["auto", "float32", "bfloat16"] = Field(
+        default="auto",
+        alias="RERANK_DTYPE",
+    )
 
     # AWS Bedrock Guardrails (G1 input guard)
     bedrock_guardrail_id: str = Field(default="", alias="BEDROCK_GUARDRAIL_ID")
