@@ -16,6 +16,20 @@ from ai_service.domain.models import Chunk
 logger = logging.getLogger(__name__)
 
 
+def _cpu_supports_bf16(cpuinfo_path: Path = Path("/proc/cpuinfo")) -> bool:
+    """Return True if the host CPU advertises native BF16 support (AMX or AVX512-BF16)."""
+    try:
+        content = cpuinfo_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    for line in content.splitlines():
+        if line.startswith("flags") and ":" in line:
+            flags = set(line.split(":", 1)[1].split())
+            if "amx_bf16" in flags or "avx512_bf16" in flags:
+                return True
+    return False
+
+
 def _sigmoid(logit: float) -> float:
     """Numerically stable sigmoid mapping raw cross-encoder logits to (0, 1)."""
     if logit >= 0.0:
@@ -32,13 +46,15 @@ class LocalCrossEncoderReranker:
         model_path: str | Path = "/models/bge-reranker-v2-m3",
         *,
         batch_size: int = 16,
-        max_length: int = 512,
+        max_length: int = 256,
+        dtype: str = "auto",
         device: str = "cpu",
         model: Any | None = None,
     ) -> None:
         self._model_path = str(model_path)
         self._batch_size = batch_size
         self._max_length = max_length
+        self._dtype = dtype
         self._device = device
         self._model: Any = model
         self._load_lock = threading.Lock()
@@ -48,6 +64,21 @@ class LocalCrossEncoderReranker:
     def model_path(self) -> str:
         return self._model_path
 
+    @property
+    def max_length(self) -> int:
+        return self._max_length
+
+    @property
+    def dtype(self) -> str:
+        return self._dtype
+
+    def _should_use_bf16(self) -> bool:
+        if self._dtype == "bfloat16":
+            return True
+        if self._dtype == "float32":
+            return False
+        return _cpu_supports_bf16()
+
     def load(self) -> None:
         """Load the CrossEncoder model once into CPU memory (thread-safe)."""
         if self._model is not None:
@@ -55,8 +86,13 @@ class LocalCrossEncoderReranker:
         with self._load_lock:
             if self._model is not None:
                 return
+            import torch
             from sentence_transformers import CrossEncoder
             from torch import nn
+
+            kwargs: dict[str, Any] = {}
+            if self._should_use_bf16():
+                kwargs["model_kwargs"] = {"torch_dtype": torch.bfloat16}
 
             # CrossEncoder applies Sigmoid by default for num_labels=1. Force raw logits so
             # _score_sync applies sigmoid once; twice squashes scores into 0.5-0.73.
@@ -65,6 +101,7 @@ class LocalCrossEncoderReranker:
                 device=self._device,
                 max_length=self._max_length,
                 activation_fn=nn.Identity(),
+                **kwargs,
             )
 
     def warmup(self) -> None:
@@ -84,7 +121,10 @@ class LocalCrossEncoderReranker:
                 batch_size=self._batch_size,
                 show_progress_bar=False,
             )
-        scores = [_sigmoid(float(val)) for val in raw_scores]
+        scores = [
+            _sigmoid(float(val.item()) if hasattr(val, "item") else float(val))
+            for val in raw_scores
+        ]
         latency_ms = int((time.monotonic() - started) * 1000)
         logger.info(
             "local_rerank_completed",

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -13,23 +12,10 @@ from ai_service.application.knowledge.rrf import RetrievalConfig, rrf_fuse
 from ai_service.domain.models import Chunk, ParentChunk
 from ai_service.infrastructure.postgres.kb_repo import format_halfvec
 
-_BM25_STRIP_RE = re.compile(r"[><]")
-_BM25_SPECIAL_RE = re.compile(r'([+\-=&|!(){}\[\]^"~*?:\\/])')
-
 
 def escape_like_pattern(value: str) -> str:
     """Escape SQL LIKE wildcards (\\, %, _) for use with ESCAPE '\\'."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def escape_bm25_query(query: str) -> str:
-    """Escape ParadeDB/Tantivy BM25 query syntax metacharacters.
-
-    Range operators (`>`, `<`) are replaced with spaces because Tantivy's
-    query parser rejects backslash-escaped `\\>` in heading paths like `A > B`.
-    """
-    cleaned = _BM25_STRIP_RE.sub(" ", query)
-    return _BM25_SPECIAL_RE.sub(r"\\\1", cleaned)
 
 
 class QueryEmbedder(Protocol):
@@ -67,8 +53,8 @@ class HybridRetriever:
         heading_prefix: str | None,
         limit: int,
     ) -> list[Chunk]:
-        clauses = ["c.index_text @@@ %s"]
-        params: list[Any] = [escape_bm25_query(query)]
+        clauses = ["c.index_text @@@ paradedb.match('index_text', %s)"]
+        params: list[Any] = [query.replace("\x00", "")]
 
         if skill_ids:
             clauses.append("c.skills && %s::text[]")

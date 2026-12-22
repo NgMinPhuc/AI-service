@@ -23,6 +23,7 @@ from ai_service.domain.models import (
     BuildJobType,
     Card,
     CardKind,
+    Chunk,
     Nugget,
     NuggetImportance,
 )
@@ -215,6 +216,18 @@ async def test_ingest_documents_enforces_limits() -> None:
 
 async def test_build_card_bank_max_one_concurrent_and_resume() -> None:
     kb_repo = FakeKbRepository()
+    await kb_repo.save_chunks(
+        [
+            Chunk(
+                chunk_id="c-pg-1",
+                document_id="doc-pg",
+                parent_id=None,
+                index_text="PostgreSQL MVCC",
+                heading_path="postgresql > mvcc",
+                skills=("postgresql",),
+            )
+        ]
+    )
     job_repo = FakeJobRepository()
     runner = InProcessJobRunner(job_repo=job_repo)
     gate = asyncio.Event()
@@ -316,9 +329,9 @@ async def test_list_cards_uuid_cursor_pagination_and_filters() -> None:
         skill_mapper=_make_skill_mapper(),
     )
 
-    # Invalid UUID cursor rejected
-    with pytest.raises(ValidationError, match="valid UUID"):
-        await service.list_cards(page_token="not-a-uuid")
+    # Invalid cursor shape rejected
+    with pytest.raises(ValidationError, match="Invalid page_token"):
+        await service.list_cards(page_token="bad cursor with spaces!")
 
     # Page 1
     p1 = await service.list_cards(page_size=2, skill_id="postgresql")
@@ -336,6 +349,43 @@ async def test_list_cards_uuid_cursor_pagination_and_filters() -> None:
     # Filter by kind
     probes = await service.list_cards(kind=CardKind.PROBE)
     assert len(probes.cards) == 2
+
+
+async def test_list_cards_card_id_cursor_pagination() -> None:
+    card_bank = FakeCardBank()
+    ids = ["card_0a1b2c3d4e5f", "card_1c327bfbd9cd", "card_2f9988776655"]
+    for i, cid in enumerate(ids):
+        await card_bank.save_card(
+            Card(
+                card_id=cid,
+                skill_ids=("postgresql",),
+                kind=CardKind.MAIN,
+                question_text=f"Question {i}",
+                difficulty=2,
+            )
+        )
+
+    service = AdminService(
+        kb_repo=FakeKbRepository(),
+        card_bank=card_bank,
+        job_repo=FakeJobRepository(),
+        embedder=FakeEmbedder(dimension=8),
+        chunker=MarkdownDocumentChunker(),
+        skill_mapper=_make_skill_mapper(),
+    )
+
+    p1 = await service.list_cards(page_size=2)
+    assert [c.card_id for c in p1.cards] == ids[:2]
+    assert p1.total_size == 3
+    assert p1.next_page_token == "card_1c327bfbd9cd"
+
+    p2 = await service.list_cards(page_size=2, page_token=p1.next_page_token)
+    assert [c.card_id for c in p2.cards] == ids[2:]
+    assert p2.total_size == 3
+    assert p2.next_page_token == ""
+
+    with pytest.raises(ValidationError, match="Invalid page_token"):
+        await service.list_cards(page_token="a" * 129)
 
 
 async def test_reject_card_idempotent_and_excluded_from_default_list() -> None:
@@ -413,10 +463,23 @@ async def test_c3_job_runner_single_worker_and_bounded_queue() -> None:
 
 async def test_c3_build_card_bank_passes_target_main_cards_per_skill() -> None:
     """C3 regression: AdminService.build_card_bank forwards target_main_cards_per_skill."""
+    kb_repo = FakeKbRepository()
+    await kb_repo.save_chunks(
+        [
+            Chunk(
+                chunk_id="c-pg-1",
+                document_id="doc-pg",
+                parent_id=None,
+                index_text="PostgreSQL B-Tree",
+                heading_path="postgresql > btree",
+                skills=("postgresql",),
+            )
+        ]
+    )
     job_repo = FakeJobRepository()
     executor = _SlowCardBuildExecutor(job_repo)
     service = AdminService(
-        kb_repo=FakeKbRepository(),
+        kb_repo=kb_repo,
         card_bank=FakeCardBank(),
         job_repo=job_repo,
         embedder=FakeEmbedder(dimension=8),
@@ -431,3 +494,41 @@ async def test_c3_build_card_bank_passes_target_main_cards_per_skill() -> None:
     assert res.status == BuildJobStatus.COMPLETED
     assert len(executor.calls) == 1
     assert executor.calls[0][2] == 7
+
+
+async def test_a5_build_card_bank_rejects_unknown_skills_and_empty_targets() -> None:
+    """A5 regression: unknown skill_ids and empty KB targets fail with ValidationError."""
+    kb_repo = FakeKbRepository()
+    job_repo = FakeJobRepository()
+    executor = _SlowCardBuildExecutor(job_repo)
+    service = AdminService(
+        kb_repo=kb_repo,
+        card_bank=FakeCardBank(),
+        job_repo=job_repo,
+        embedder=FakeEmbedder(dimension=8),
+        chunker=MarkdownDocumentChunker(),
+        skill_mapper=_make_skill_mapper(),
+        card_build_executor=executor,
+    )
+
+    with pytest.raises(ValidationError, match="nonexistent_skill"):
+        await service.build_card_bank(skill_ids=["postgresql", "nonexistent_skill"])
+
+    with pytest.raises(ValidationError, match="No KB content"):
+        await service.build_card_bank(skill_ids=["postgresql"])
+
+    # Resume of an existing job is still allowed even if targets are empty
+    await job_repo.create_job(
+        BuildJob(
+            job_id="cardbuild_existing",
+            job_type=BuildJobType.CARD_BANK,
+            status=BuildJobStatus.RUNNING,
+            total_items=1,
+        )
+    )
+    resumed = await service.build_card_bank(
+        skill_ids=["postgresql"],
+        resume_job_id="cardbuild_existing",
+    )
+    assert resumed.job_id == "cardbuild_existing"
+    assert resumed.status == BuildJobStatus.COMPLETED

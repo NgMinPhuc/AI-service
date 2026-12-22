@@ -1258,3 +1258,120 @@ async def test_runner_concurrency_4_matches_sequential_metrics(tmp_path: Path) -
     assert par_report.failed_items == seq_report.failed_items == 0
     assert {i.target_key for i in par_items} == {i.target_key for i in seq_items}
     assert len(par_items) == 6
+
+
+@pytest.mark.parametrize(
+    "placeholder",
+    [
+        "",
+        "   ",
+        "N/A - Interview rubrics do not contain the actual interview question.",
+        "N/A",
+        "Not available: no question in source chunks.",
+        "None",
+        "None - unable to draft question.",
+        "Unknown",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a6_placeholder_question_dropped_in_draft(placeholder: str) -> None:
+    chunk = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative multitasking.",
+    )
+    bad_payload = _good_draft_payload("c1")
+    bad_payload["question_text"] = placeholder
+    bank = InMemoryCardBank()
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[chunk, _aux_chunk()]),
+        reranker=None,
+        llm=ScriptedLLM([bad_payload]),
+        verifier=ScriptedVerifier(default_verdict=L3Verdict.SUPPORTED),
+        embedder=FakeEmbedder(),
+        card_bank=bank,
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "python", "heading_path": "Python > Asyncio"})
+    assert result["status"] == "dropped"
+    cards, total = await bank.list_cards()
+    assert total == 0
+    assert cards == []
+
+
+@pytest.mark.asyncio
+async def test_a6_placeholder_question_rejected_in_revise_path() -> None:
+    chunk = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative multitasking.",
+    )
+    revise_payload = _good_draft_payload("c1")
+    revise_payload["question_text"] = "N/A - rubric only"
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[chunk, _aux_chunk()]),
+        reranker=None,
+        llm=ScriptedLLM([revise_payload]),
+        verifier=ScriptedVerifier(default_verdict=L3Verdict.SUPPORTED),
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    revised = await node_revise(
+        {
+            "skill_id": "python",
+            "heading_path": "Python > Asyncio",
+            "chunks": [chunk, _aux_chunk()],
+            "draft_question": "N/A - missing",
+            "draft_difficulty": 3,
+            "verified_nuggets": [
+                {
+                    "text": "Bad nugget",
+                    "importance": "core",
+                    "chunk_ids": ["c1"],
+                    "probe_question": "",
+                    "diagnose_question": "",
+                    "evidence_quote": "",
+                    "verdict": "contradicted",
+                    "term_overlap_ok": True,
+                    "probe_verified": True,
+                    "diagnose_verified": True,
+                    "reason": "contradicted",
+                }
+            ],
+            "revision_count": 0,
+            "raw_metadata": {"question_flagged": True},
+        },
+        deps,
+    )
+    assert revised["draft_question"] == ""
+
+
+@pytest.mark.parametrize(
+    "valid_question",
+    [
+        "None vs undefined: how do Python and JavaScript represent missing values?",
+        "What does N/A mean in R?",
+        "Unknown host error in DNS: how do you troubleshoot it?",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a6_real_questions_starting_with_similar_words_are_kept(
+    valid_question: str,
+) -> None:
+    chunk = _make_chunk(
+        "c1",
+        "Python asyncio event loop runs single-threaded cooperative multitasking.",
+    )
+    payload = _good_draft_payload("c1")
+    payload["question_text"] = valid_question
+    bank = InMemoryCardBank()
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[chunk, _aux_chunk()]),
+        reranker=None,
+        llm=ScriptedLLM([payload]),
+        verifier=ScriptedVerifier(default_verdict=L3Verdict.SUPPORTED),
+        embedder=FakeEmbedder(),
+        card_bank=bank,
+    )
+    graph = build_card_graph(deps)
+    result = await graph.ainvoke({"skill_id": "python", "heading_path": "Python > Asyncio"})
+    assert result["status"] == "stored"
+    assert result["draft_question"] == valid_question

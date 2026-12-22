@@ -142,7 +142,7 @@ class PostgresCardBank:
                        parent_card_id, rejected_at, rejected_reason, created_at
                 FROM cards
                 {where_sql}
-                ORDER BY created_at ASC, card_id ASC
+                ORDER BY card_id ASC
                 LIMIT %s OFFSET %s
                 """,
                 [*params, limit, offset],

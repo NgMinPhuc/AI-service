@@ -122,7 +122,13 @@ async def test_local_reranker_loads_cross_encoder_lazily_once(
 
     class _FakeCrossEncoderClass:
         def __init__(
-            self, model_name: str, *, device: str, max_length: int, activation_fn: object
+            self,
+            model_name: str,
+            *,
+            device: str,
+            max_length: int,
+            activation_fn: object,
+            model_kwargs: dict[str, Any] | None = None,
         ) -> None:
             init_calls.append(
                 {
@@ -130,6 +136,7 @@ async def test_local_reranker_loads_cross_encoder_lazily_once(
                     "device": device,
                     "max_length": max_length,
                     "activation_fn": activation_fn,
+                    "model_kwargs": model_kwargs,
                 }
             )
 
@@ -156,7 +163,7 @@ async def test_local_reranker_loads_cross_encoder_lazily_once(
     call = init_calls[0]
     assert call["model_name"] == "/models/bge-reranker-v2-m3"
     assert call["device"] == "cpu"
-    assert call["max_length"] == 512
+    assert call["max_length"] == 256
     # Regression: raw logits (Identity) so sigmoid is applied exactly once.
     assert type(call["activation_fn"]).__name__ == "Identity"
 
@@ -221,3 +228,98 @@ def test_build_reranker_wiring_selects_expected_adapter(
         RERANK_FAKE=True,
     )
     assert isinstance(build_reranker(legacy_fake_cfg), FakeReranker)
+
+
+def test_cpu_supports_bf16_detection(tmp_path: Any) -> None:
+    from ai_service.infrastructure.rerank.local_cross_encoder import _cpu_supports_bf16
+
+    missing = tmp_path / "nonexistent_cpuinfo"
+    assert _cpu_supports_bf16(missing) is False
+
+    no_bf16 = tmp_path / "cpuinfo_plain"
+    no_bf16.write_text("processor\t: 0\nflags\t\t: fpu vme avx2\n", encoding="utf-8")
+    assert _cpu_supports_bf16(no_bf16) is False
+
+    avx512 = tmp_path / "cpuinfo_avx512"
+    avx512.write_text("processor\t: 0\nflags\t\t: fpu avx512_bf16 avx2\n", encoding="utf-8")
+    assert _cpu_supports_bf16(avx512) is True
+
+    amx = tmp_path / "cpuinfo_amx"
+    amx.write_text("processor\t: 0\nflags\t\t: fpu amx_bf16\n", encoding="utf-8")
+    assert _cpu_supports_bf16(amx) is True
+
+
+@pytest.mark.asyncio
+async def test_local_reranker_bf16_dtype_and_tensor_score_conversion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import torch
+
+    init_calls: list[dict[str, Any]] = []
+
+    class _FakeCrossEncoderClass:
+        def __init__(
+            self,
+            model_name: str,
+            *,
+            device: str,
+            max_length: int,
+            activation_fn: object,
+            model_kwargs: dict[str, Any] | None = None,
+        ) -> None:
+            init_calls.append(
+                {
+                    "model_name": model_name,
+                    "max_length": max_length,
+                    "model_kwargs": model_kwargs,
+                }
+            )
+
+        def predict(
+            self,
+            pairs: list[tuple[str, str]],
+            *,
+            batch_size: int = 16,
+            show_progress_bar: bool = False,
+        ) -> Any:
+            return torch.tensor([5.59 for _ in pairs], dtype=torch.bfloat16)
+
+    fake_module = types.ModuleType("sentence_transformers")
+    fake_module.CrossEncoder = _FakeCrossEncoderClass  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_module)
+    monkeypatch.setattr(
+        "ai_service.infrastructure.rerank.local_cross_encoder._cpu_supports_bf16",
+        lambda: True,
+    )
+
+    cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        APP_ENV="dev",
+        RERANK_PROVIDER="local",
+        RERANK_MAX_LENGTH=128,
+        RERANK_DTYPE="auto",
+    )
+    reranker = build_reranker(cfg)
+    assert isinstance(reranker, LocalCrossEncoderReranker)
+    assert reranker.max_length == 128
+    assert reranker.dtype == "auto"
+
+    result = await reranker.rerank("q", [_chunk("c1", "text")], top_n=1)
+    assert len(result) == 1
+    assert isinstance(result[0].score, float)
+    assert 0.99 < result[0].score < 1.0
+    assert init_calls[0]["max_length"] == 128
+    assert init_calls[0]["model_kwargs"] == {"torch_dtype": torch.bfloat16}
+
+
+def test_rerank_config_max_length_bounds_and_dtype() -> None:
+    cfg = Settings(_env_file=None, APP_ENV="dev")  # type: ignore[call-arg]
+    assert cfg.rerank_max_length == 256
+    assert cfg.rerank_dtype == "auto"
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, APP_ENV="dev", RERANK_MAX_LENGTH=32)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, APP_ENV="dev", RERANK_MAX_LENGTH=1024)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, APP_ENV="dev", RERANK_DTYPE="fp16")  # type: ignore[call-arg]
