@@ -25,7 +25,6 @@ from ai_service.infrastructure.postgres.kb_loader import (
 )
 from ai_service.infrastructure.retrieval.hybrid_retriever import (
     HybridRetriever,
-    escape_bm25_query,
     escape_like_pattern,
 )
 
@@ -208,19 +207,11 @@ async def test_hybrid_retriever_heading_prefix_escapes_like_and_prevents_sibling
         assert "A > B%" not in params
 
 
-async def test_hybrid_retriever_escapes_bm25_special_characters() -> None:
-    raw_query = 'select "foo": (bar)* +baz -qux !~^[]{} /\\'
-    escaped = escape_bm25_query(raw_query)
-    for ch in ':"()*+-/\\~^[]{}!':
-        assert f"\\{ch}" in escaped
-
-    heading_query = "python Python > Lists > Comprehensions <basic>"
-    escaped_heading = escape_bm25_query(heading_query)
-    assert ">" not in escaped_heading
-    assert "<" not in escaped_heading
-    assert "Lists" in escaped_heading
-    assert "Comprehensions" in escaped_heading
-
+async def test_hybrid_retriever_uses_paradedb_match_with_raw_query_and_strips_nul() -> None:
+    raw_query = (
+        '`foo` ? "bar" \'baz\' [a] (b) && || \\ ^ ~ : {x} <y> '
+        "AND OR\x00tail"
+    )
     pool = _RecordingPool()
     retriever = HybridRetriever(
         pool=pool,  # type: ignore[arg-type]
@@ -229,7 +220,10 @@ async def test_hybrid_retriever_escapes_bm25_special_characters() -> None:
     await retriever.search(raw_query)
     bm25_calls = [(sql, params) for sql, params in pool.executed if "@@@" in sql]
     assert len(bm25_calls) == 1
-    assert bm25_calls[0][1][0] == escaped
+    sql, params = bm25_calls[0]
+    assert "c.index_text @@@ paradedb.match('index_text', %s)" in sql
+    assert params[0] == raw_query.replace("\x00", "")
+    assert "\x00" not in params[0]
 
 
 @pytest.mark.slow

@@ -81,6 +81,25 @@ _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{3,}")
 _MD_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:\-|]+\|?\s*$", re.MULTILINE)
 _MD_SYNTAX_RE = re.compile(r"[|*`#>_~\[\]()]")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_PLACEHOLDER_QUESTION_RE = re.compile(
+    r"^(?:"
+    r"n\s*/\s*a"
+    r"|not\s+(?:available|applicable|provided|specified|found|given)"
+    r"|none(?:\s+(?:available|applicable|provided|specified|found|given))?"
+    r"|unknown"
+    r"|no\s+question(?:\s+(?:available|provided|found|given))?"
+    r"|tbd"
+    r")(?:\s*$|\s*[-:.,;()\[\]]|\s+-\s)",
+    re.IGNORECASE,
+)
+
+
+def _is_placeholder_question(question: str) -> bool:
+    """Return True if question is empty or a placeholder like 'N/A - ...' or 'None'."""
+    stripped = question.strip()
+    if not stripped:
+        return True
+    return bool(_PLACEHOLDER_QUESTION_RE.match(stripped))
 
 
 @dataclass(frozen=True)
@@ -391,6 +410,8 @@ def _parse_draft_payload(
     chunk_map: Mapping[str, str] | None = None,
 ) -> tuple[str, int, list[DraftNuggetPayload]]:
     question = str(payload.get("question_text", "")).strip()
+    if _is_placeholder_question(question):
+        question = ""
     raw_diff = payload.get("difficulty", 3)
     try:
         difficulty = max(1, min(5, int(raw_diff)))
@@ -698,7 +719,10 @@ async def node_revise(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
     failed_nuggets = [n for n in verified_nuggets if n["verdict"] != "supported"]
     needed = max(0, deps.config.max_nuggets - len(kept_nuggets))
 
-    existing_question = state.get("draft_question", "")
+    raw_existing_question = state.get("draft_question", "")
+    existing_question = (
+        "" if _is_placeholder_question(raw_existing_question) else raw_existing_question.strip()
+    )
     question_flagged = bool(state.get("raw_metadata", {}).get("question_flagged", False))
 
     issues: list[str] = []
@@ -792,6 +816,9 @@ async def node_store(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
     supported = [
         n for n in state.get("verified_nuggets", []) if n["verdict"] == "supported"
     ]
+    if _is_placeholder_question(state.get("draft_question", "")):
+        reason = "missing_question"
+        return {"status": "dropped", "skip_reason": reason, "drop_reason": reason}
     if len(supported) < deps.config.min_nuggets:
         reason = "fewer_than_min_verified_nuggets"
         return {"status": "dropped", "skip_reason": reason, "drop_reason": reason}

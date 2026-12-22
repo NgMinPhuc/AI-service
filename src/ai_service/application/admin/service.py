@@ -334,6 +334,7 @@ class AdminService:
             raise ValidationError("target_main_cards_per_skill must be >= 0")
 
         resolved_job_id = resume_job_id.strip()
+        is_resume = bool(resolved_job_id)
         if resolved_job_id:
             existing = await self._job_repo.get_job(resolved_job_id)
             if existing is None:
@@ -346,12 +347,22 @@ class AdminService:
             resolved_job_id = f"cardbuild_{uuid.uuid4().hex[:12]}"
 
         requested_skills = [s.strip().lower() for s in (skill_ids or []) if s.strip()]
-        if not requested_skills:
+        if requested_skills:
+            unknown_skills = sorted(
+                {s for s in requested_skills if s not in self._skill_mapper.canonical_ids}
+            )
+            if unknown_skills:
+                raise ValidationError(f"Unknown skill_ids: {', '.join(unknown_skills)}")
+        else:
             requested_skills = sorted(self._skill_mapper.canonical_ids)
 
         targets = await self._collect_card_build_targets(requested_skills)
+        if not is_resume and not targets:
+            raise ValidationError(
+                f"No KB content found for skills: {', '.join(requested_skills)}"
+            )
 
-        if not resume_job_id.strip():
+        if not is_resume:
             await self._job_repo.create_job(
                 BuildJob(
                     job_id=resolved_job_id,

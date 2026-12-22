@@ -23,11 +23,12 @@ G1_VER=$(aws bedrock create-guardrail-version \
   --query 'version' --output text)
 
 echo "Creating G2 guardrail (contextual grounding for CV rewrites) in ${REGION}..."
+# GROUNDING only: RELEVANCE blocks honest CV rewrites (0.09-0.18), while GROUNDING separates cleanly (>=0.99 vs <=0.02).
 G2_ID=$(aws bedrock create-guardrail \
   --region "${REGION}" \
   --name "interview-g2-cv-grounding-guard" \
   --description "G2 output guard: contextual grounding for CV rewrite suggestions" \
-  --contextual-grounding-policy-config '{"filtersConfig":[{"type":"GROUNDING","threshold":0.7},{"type":"RELEVANCE","threshold":0.5}]}' \
+  --contextual-grounding-policy-config '{"filtersConfig":[{"type":"GROUNDING","threshold":0.7}]}' \
   --blocked-input-messaging "Input blocked by CV grounding guardrail." \
   --blocked-outputs-messaging "Output blocked by CV grounding guardrail." \
   --query 'guardrailId' --output text)
