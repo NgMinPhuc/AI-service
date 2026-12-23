@@ -29,6 +29,16 @@ class CardPicker(Protocol):
         """Pick best matching non-rejected card (reuses prior_exclude_ids if unasked exhausted)."""
         ...
 
+    async def list_follow_ups(
+        self,
+        *,
+        parent_card_id: str,
+        kind: CardKind,
+        exclude_ids: Collection[str] = (),
+    ) -> list[Card]:
+        """Return non-rejected follow-up cards for `parent_card_id` and `kind`."""
+        ...
+
 
 def select_card_from_pool(
     cards: Sequence[Card],

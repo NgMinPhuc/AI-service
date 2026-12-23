@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from ai_service.domain.models import Card, CardKind
+from ai_service.domain.errors import ExternalServiceError
+from ai_service.domain.models import Card, CardKind, Chunk, NuggetImportance
 from ai_service.domain.policy import (
+    CardNuggetSnapshot,
     CardPicker,
     NuggetEvidence,
     NuggetGrade,
+    NuggetLabel,
     PolicyAction,
     PolicyConfig,
     SessionState,
@@ -17,9 +21,14 @@ from ai_service.domain.policy import (
     apply_guard_block,
     decide_next_action,
     effective_level_for_skill,
+    select_card_from_pool,
     snapshot_card,
     update_skill_state,
 )
+from ai_service.domain.ports import Reranker
+
+# Measured on the production reranker: right pairs >= 0.33, wrong pairs <= 0.03.
+FOLLOW_UP_MATCH_THRESHOLD = 0.30
 
 
 @dataclass(frozen=True)
@@ -39,6 +48,8 @@ async def apply_turn_policy(
     grades: Sequence[NuggetGrade] = (),
     guard_blocked: bool = False,
     config: PolicyConfig | None = None,
+    reranker: Reranker | None = None,
+    step_ms: dict[str, int] | None = None,
 ) -> PolicyTurnResult:
     """Advance session state by one turn (zero LLM calls).
 
@@ -73,7 +84,13 @@ async def apply_turn_policy(
         card = state.current_card
         skill_id = card.skill_id
         skill_state = state.skill_states[skill_id]
-        updated_skill, evidences = update_skill_state(skill_state, card, grades, cfg)
+        updated_skill, evidences = update_skill_state(
+            skill_state,
+            card,
+            grades,
+            cfg,
+            claimed_in_cv=(skill_id in state.profile.cv_skill_ids),
+        )
         updated_skill = replace(updated_skill, turns_asked=updated_skill.turns_asked + 1)
 
         new_skill_states = dict(state.skill_states)
@@ -107,7 +124,120 @@ async def apply_turn_policy(
         evidences=evidences,
         card_picker=card_picker,
         config=cfg,
+        reranker=reranker,
+        step_ms=step_ms,
     )
+
+
+async def _match_follow_up_card(
+    *,
+    state: SessionState,
+    action: PolicyAction,
+    target_nugget_id: str | None,
+    evidences: tuple[NuggetEvidence, ...],
+    card_picker: CardPicker,
+    reranker: Reranker | None,
+    step_ms: dict[str, int] | None,
+) -> tuple[Card | None, str, CardNuggetSnapshot | None]:
+    """Select a follow-up card for a MAIN active card, never from another parent."""
+    active_card = state.current_card
+    current_skill_id = state.current_skill_id
+    if active_card is None or current_skill_id is None or active_card.kind != CardKind.MAIN:
+        return None, "", None
+
+    kind = CardKind.DIAGNOSE if action == PolicyAction.DIAGNOSE else CardKind.PROBE
+    candidates = await card_picker.list_follow_ups(
+        parent_card_id=active_card.card_id,
+        kind=kind,
+        exclude_ids=state.asked_card_ids,
+    )
+    if not candidates:
+        return None, "", None
+
+    # Keep today's behaviour for follow-up cards that already carry their own nuggets.
+    cards_with_nuggets = [c for c in candidates if c.nuggets]
+    if cards_with_nuggets:
+        skill_state = state.skill_states[current_skill_id]
+        exact = (
+            [
+                c
+                for c in cards_with_nuggets
+                if target_nugget_id and any(n.nugget_id == target_nugget_id for n in c.nuggets)
+            ]
+            if target_nugget_id
+            else []
+        )
+        pool = exact if exact else (cards_with_nuggets if reranker is None else [])
+        if pool:
+            picked = select_card_from_pool(
+                pool,
+                skill_id=current_skill_id,
+                kind=kind,
+                difficulty=skill_state.current_difficulty,
+                exclude_ids=state.asked_card_ids,
+                prior_exclude_ids=state.prior_asked_card_ids,
+                parent_card_id=active_card.card_id,
+                target_nugget_id=target_nugget_id,
+            )
+            if picked is not None:
+                return picked, target_nugget_id or "", None
+
+    if reranker is None:
+        return None, "", None
+
+    if action == PolicyAction.DIAGNOSE:
+        candidate_nuggets = [
+            ev
+            for ev in evidences
+            if ev.importance == NuggetImportance.CORE and ev.label == NuggetLabel.CONTRADICTED
+        ]
+    else:
+        candidate_nuggets = [
+            ev
+            for ev in evidences
+            if ev.importance == NuggetImportance.CORE
+            and ev.label in (NuggetLabel.MISSING, NuggetLabel.PARTIAL)
+        ]
+    if not candidate_nuggets:
+        return None, "", None
+
+    card_by_id = {c.card_id: c for c in candidates}
+    candidate_chunks = [
+        Chunk(
+            chunk_id=c.card_id,
+            document_id=c.card_id,
+            parent_id=None,
+            index_text=c.question_text,
+            heading_path=current_skill_id,
+            skills=(current_skill_id,),
+        )
+        for c in candidates
+    ]
+    nugget_snaps = {n.nugget_id: n for n in active_card.nuggets}
+
+    t0 = time.perf_counter()
+    try:
+        for ev in candidate_nuggets:
+            reranked = await reranker.rerank(
+                ev.nugget_text,
+                candidate_chunks,
+                top_n=len(candidate_chunks),
+            )
+            if reranked and reranked[0].score >= FOLLOW_UP_MATCH_THRESHOLD:
+                picked = card_by_id[reranked[0].chunk_id]
+                override_snap = None if picked.nuggets else nugget_snaps.get(ev.nugget_id)
+                return picked, ev.nugget_id, override_snap
+    except ExternalServiceError:
+        raise
+    except Exception as exc:
+        raise ExternalServiceError(f"Follow-up reranker failed: {exc}") from exc
+    finally:
+        if step_ms is not None:
+            step_ms["follow_up"] = step_ms.get("follow_up", 0) + int(
+                (time.perf_counter() - t0) * 1000
+            )
+
+    return None, "", None
 
 
 async def _select_next_card(
@@ -118,22 +248,21 @@ async def _select_next_card(
     evidences: tuple[NuggetEvidence, ...],
     card_picker: CardPicker,
     config: PolicyConfig,
+    reranker: Reranker | None = None,
+    step_ms: dict[str, int] | None = None,
 ) -> PolicyTurnResult:
     """Resolve the next card for DIAGNOSE / PROBE / ADVANCE / SWITCH_SKILL with fallbacks."""
     current_skill_id = state.current_skill_id
-    parent_card_id = state.current_card.card_id if state.current_card else None
 
     if action in (PolicyAction.DIAGNOSE, PolicyAction.PROBE) and current_skill_id is not None:
-        kind = CardKind.DIAGNOSE if action == PolicyAction.DIAGNOSE else CardKind.PROBE
-        skill_state = state.skill_states[current_skill_id]
-        picked = await card_picker.pick(
-            skill_id=current_skill_id,
-            kind=kind,
-            difficulty=skill_state.current_difficulty,
-            exclude_ids=state.asked_card_ids,
-            prior_exclude_ids=state.prior_asked_card_ids,
-            parent_card_id=parent_card_id,
+        picked, matched_nugget_id, override_nugget = await _match_follow_up_card(
+            state=state,
+            action=action,
             target_nugget_id=target_nugget_id,
+            evidences=evidences,
+            card_picker=card_picker,
+            reranker=reranker,
+            step_ms=step_ms,
         )
         if picked is not None:
             return _commit_picked_card(
@@ -142,10 +271,11 @@ async def _select_next_card(
                 skill_id=current_skill_id,
                 card=picked,
                 action=action,
-                target_nugget_id=target_nugget_id or "",
+                target_nugget_id=matched_nugget_id,
                 evidences=evidences,
+                override_nugget=override_nugget,
             )
-        # No diagnose/probe card available -> fall back to ADVANCE on the same skill.
+        # No matching follow-up card available -> fall back to ADVANCE on the same skill.
         action = PolicyAction.ADVANCE
 
     if action == PolicyAction.ADVANCE and current_skill_id is not None:
@@ -222,8 +352,11 @@ def _commit_picked_card(
     action: PolicyAction,
     target_nugget_id: str,
     evidences: tuple[NuggetEvidence, ...],
+    override_nugget: CardNuggetSnapshot | None = None,
 ) -> PolicyTurnResult:
     active = snapshot_card(card, skill_id, target_nugget_id=target_nugget_id)
+    if override_nugget is not None:
+        active = replace(active, nuggets=(override_nugget,))
     asked = state.asked_card_ids
     if card.card_id not in asked:
         asked = asked + (card.card_id,)
