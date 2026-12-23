@@ -215,6 +215,7 @@ async def serve(settings: Settings | None = None) -> None:
             guard_client=guard_client,
             l1_model_id=cfg.l1_model_id,
             trace_repo=trace_repo,
+            report_chunk_resolver=kb_repo.get_chunks_by_ids,
             policy_config=PolicyConfig(),
             tau_off=cfg.policy_tau_off,
             retrieve_top_k=cfg.retrieval_top_k,

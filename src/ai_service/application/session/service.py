@@ -115,6 +115,7 @@ class SessionApplicationService:
         trace_repo: TraceRepository | None = None,
         chunk_resolver: ChunkResolver | None = None,
         parent_chunk_resolver: ParentChunkResolver | None = None,
+        report_chunk_resolver: ChunkResolver | None = None,
         policy_config: PolicyConfig | None = None,
         tau_off: float = DEFAULT_TAU_OFF,
         lead_in_threshold: float = DEFAULT_LEAD_IN_THRESHOLD,
@@ -139,6 +140,8 @@ class SessionApplicationService:
         self._trace_repo = trace_repo
         self._chunk_resolver = chunk_resolver
         self._parent_chunk_resolver = parent_chunk_resolver
+        # Report citations only: grading and the off-topic threshold do not use this resolver.
+        self._report_chunk_resolver = report_chunk_resolver or chunk_resolver
         self._policy_config = policy_config or PolicyConfig()
         self._tau_off = tau_off
         self._lead_in_threshold = lead_in_threshold
@@ -281,7 +284,7 @@ class SessionApplicationService:
             )
 
         chunk_lookup: dict[str, Chunk] = {}
-        if self._chunk_resolver is not None:
+        if self._report_chunk_resolver is not None:
             all_cids: list[str] = []
             seen: set[str] = set()
             for sr in report.skill_reports:
@@ -290,7 +293,7 @@ class SessionApplicationService:
                         seen.add(cid)
                         all_cids.append(cid)
             if all_cids:
-                chunk_lookup = await self._chunk_resolver(all_cids)
+                chunk_lookup = await self._report_chunk_resolver(all_cids)
 
         return BuildReportResult(
             report=report,
