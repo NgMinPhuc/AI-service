@@ -570,7 +570,7 @@ async def conduct_turn(
         llm_calls = 1
         tool_calls = 0
 
-    grades = parse_l1_grades(payload, active_card.nuggets)
+    grades = parse_l1_grades(payload, active_card.nuggets, answer_text=answer_text)
 
     # Step 7: Policy transition + lead-in for next card.
     with _tracer.start_as_current_span("turn.policy"):

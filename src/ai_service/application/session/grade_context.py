@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -37,6 +40,68 @@ _L1_SYSTEM_PROMPT = (
 )
 
 _LABEL_MAP: dict[str, L1Label] = {label.value: label for label in L1Label}
+
+logger = logging.getLogger(__name__)
+
+_TYPOGRAPHIC_TRANSLATION = str.maketrans(
+    {
+        "\u2018": "'",  # ‘
+        "\u2019": "'",  # ’
+        "\u201a": "'",  # ‚
+        "\u201b": "'",  # ‛
+        "\u2032": "'",  # ′
+        "\u00b4": "'",  # ´
+        "\u201c": '"',  # “
+        "\u201d": '"',  # ”
+        "\u201e": '"',  # „
+        "\u201f": '"',  # ‟
+        "\u2033": '"',  # ″
+        "\u00ab": '"',  # «
+        "\u00bb": '"',  # »
+        "\u2010": "-",  # ‐
+        "\u2011": "-",  # ‑
+        "\u2012": "-",  # ‒
+        "\u2013": "-",  # –
+        "\u2014": "-",  # —
+        "\u2015": "-",  # ―
+        "\u2212": "-",  # −
+    }
+)
+_WHITESPACE_RE = re.compile(r"\s+")
+_ELLIPSIS_SPLIT_RE = re.compile(r"\.{3,}")
+_EDGE_WRAPPER_RE = re.compile(r"^(?:[\s\"']+|\.{3,})+|(?:[\s\"']+|\.{3,})+$")
+
+
+def _normalize_for_quote_match(text: str) -> str:
+    """Normalize Unicode form, typographic punctuation, case, and whitespace."""
+    normalized = unicodedata.normalize("NFKC", text)
+    normalized = normalized.translate(_TYPOGRAPHIC_TRANSLATION)
+    normalized = normalized.casefold()
+    return _WHITESPACE_RE.sub(" ", normalized).strip()
+
+
+def _is_quote_in_answer(quote: str, answer_text: str) -> bool:
+    """Return True if `quote` (or its ellipsis-joined parts, in order) occurs in `answer_text`."""
+    norm_quote = _normalize_for_quote_match(quote)
+    norm_quote = _EDGE_WRAPPER_RE.sub("", norm_quote).strip()
+    if not norm_quote:
+        return False
+
+    norm_answer = _normalize_for_quote_match(answer_text)
+    if not norm_answer:
+        return False
+
+    parts = [p.strip() for p in _ELLIPSIS_SPLIT_RE.split(norm_quote) if p.strip()]
+    if not parts:
+        return False
+
+    pos = 0
+    for part in parts:
+        idx = norm_answer.find(part, pos)
+        if idx == -1:
+            return False
+        pos = idx + len(part)
+    return True
 
 
 @dataclass(frozen=True)
@@ -121,8 +186,13 @@ def build_l1_grade_context(
 def parse_l1_grades(
     payload: dict[str, Any],
     nuggets: Sequence[CardNuggetSnapshot],
+    answer_text: str = "",
 ) -> list[NuggetGrade]:
-    """Parse L1 JSON payload into validated `NuggetGrade` entries for each card nugget."""
+    """Parse L1 JSON payload into validated `NuggetGrade` entries for each card nugget.
+
+    Candidate quotes are verified against `answer_text` before truncating to `MAX_QUOTE_CHARS`;
+    fabricated or out-of-order quotes are cleared to `""` without altering the label.
+    """
     raw_grades = payload.get("nugget_grades")
     by_id: dict[str, tuple[L1Label, str]] = {}
 
@@ -133,19 +203,28 @@ def parse_l1_grades(
             nid = str(item.get("nugget_id", "")).strip()
             raw_label = str(item.get("label", L1Label.MISSING.value)).strip().lower()
             label = _LABEL_MAP.get(raw_label, L1Label.MISSING)
-            quote = str(item.get("quote", "")).strip()[:MAX_QUOTE_CHARS]
+            raw_quote = str(item.get("quote") or "").strip()
             if nid:
-                by_id[nid] = (label, quote)
+                by_id[nid] = (label, raw_quote)
 
     # Fallback when fake/simple LLM returns a top-level `label` without matching nugget IDs.
     fallback_label: L1Label | None = None
     if not by_id and isinstance(payload.get("label"), str):
         fallback_label = _LABEL_MAP.get(payload["label"].strip().lower(), L1Label.MISSING)
 
+    dropped_quotes = 0
     grades: list[NuggetGrade] = []
     for nugget in nuggets[:MAX_NUGGETS]:
         if nugget.nugget_id in by_id:
-            label, quote = by_id[nugget.nugget_id]
+            label, raw_quote = by_id[nugget.nugget_id]
+            if raw_quote:
+                if _is_quote_in_answer(raw_quote, answer_text):
+                    quote = raw_quote[:MAX_QUOTE_CHARS].rstrip()
+                else:
+                    quote = ""
+                    dropped_quotes += 1
+            else:
+                quote = ""
         elif fallback_label is not None:
             label, quote = fallback_label, ""
         else:
@@ -156,6 +235,13 @@ def parse_l1_grades(
                 label=NuggetLabel(label.value),
                 quote=quote,
             )
+        )
+
+    if dropped_quotes > 0:
+        logger.warning(
+            "Dropped %d unverified L1 candidate quote(s) out of %d nugget(s)",
+            dropped_quotes,
+            len(grades),
         )
 
     return grades

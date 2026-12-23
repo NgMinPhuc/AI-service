@@ -290,7 +290,7 @@ async def test_a9_contradicted_on_follow_up_lowers_mean() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a9_shared_chunk_replacement_moves_to_front_and_raises_mean() -> None:
+async def test_a9_shared_chunk_replacement_in_place_raises_mean() -> None:
     """When two nuggets share a chunk, improved follow-up moves to front so it raises Beta mean."""
     shared_nuggets = (
         Nugget("n-1", "main-1", "Point A", NuggetImportance.CORE, ("ch-shared",)),
@@ -328,8 +328,8 @@ async def test_a9_shared_chunk_replacement_moves_to_front_and_raises_mean() -> N
     )
     skill_after = t2.state.skill_states["python"]
     assert skill_after.beta.mean > mean_before
-    assert skill_after.evidences[0].nugget_id == "n-2"
-    assert skill_after.evidences[0].label == NuggetLabel.COVERED
+    assert skill_after.evidences[1].nugget_id == "n-2"
+    assert skill_after.evidences[1].label == NuggetLabel.COVERED
 
 
 @pytest.mark.asyncio
@@ -450,3 +450,20 @@ async def test_a9_in_progress_nuggetless_follow_up_does_not_crash() -> None:
     assert res.turn_evidences == ()
     assert res.state.total_turns == 1
     assert res.action == PolicyAction.ADVANCE
+
+
+@pytest.mark.asyncio
+async def test_j5_old_serialized_state_with_seen_chunk_ids_still_loads() -> None:
+    """Proto state saved by the previous version (with seen_chunk_ids) still round-trips."""
+    bank = InMemoryCardBank([_main_card("main-1")])
+    old_state = await init_session(session_id="s-j5-old", profile=_profile(), card_picker=bank)
+    old_skill = replace(
+        old_state.skill_states["python"],
+        seen_chunk_ids=("ch-1", "ch-2"),
+    )
+    old_state = replace(old_state, skill_states={"python": old_skill})
+
+    proto_msg = session_state_to_proto(old_state)
+    raw_bytes = proto_msg.SerializeToString()
+    restored = session_state_from_proto(type(proto_msg).FromString(raw_bytes))
+    assert restored.skill_states["python"].seen_chunk_ids == ("ch-1", "ch-2")

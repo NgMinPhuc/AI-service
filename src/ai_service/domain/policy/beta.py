@@ -103,14 +103,12 @@ def _apply_evidence_step(
     chunk_ids: tuple[str, ...],
     config: PolicyConfig,
 ) -> BetaParams:
-    """Apply one nugget's Beta update with per-skill chunk deduplication."""
+    """Apply one nugget's Beta update and record its chunk IDs."""
     if label == NuggetLabel.OUT_OF_EVIDENCE:
         return beta
-    has_chunks = len(chunk_ids) > 0
-    unseen_chunks = [c for c in chunk_ids if c not in seen_chunks]
-    if (not has_chunks) or (len(unseen_chunks) > 0):
-        beta = apply_nugget_label(beta, importance, label, config)
-        for chunk_id in unseen_chunks:
+    beta = apply_nugget_label(beta, importance, label, config)
+    for chunk_id in chunk_ids:
+        if chunk_id and chunk_id not in seen_chunks:
             seen_chunks.add(chunk_id)
             seen_order.append(chunk_id)
     return beta
@@ -151,17 +149,18 @@ def update_skill_state(
 ) -> tuple[SkillState, tuple[NuggetEvidence, ...]]:
     """Update a skill's Beta posterior, seen_chunk_ids, evidences, and study_chunk_ids.
 
-    Chunk deduplication rule (POLICY.md §2):
-      - Each evidence chunk is counted at most once per skill (`seen_chunk_ids`).
-      - If a nugget has chunk_ids and all of them have already been seen for this skill,
-        its Beta update is skipped (evidence is still recorded for reporting).
+    Per-nugget scoring rule:
+      - Every graded nugget updates Beta exactly once, regardless of whether its
+        `chunk_ids` were already seen for this skill.
+      - `seen_chunk_ids` is still recorded for shared proto state compatibility,
+        but does not affect scoring.
       - `out_of_evidence` never changes Beta; its chunks are recorded in `study_chunk_ids`.
 
     Follow-up replacement rule (A9):
       - When `active_card` is a follow-up (PROBE/DIAGNOSE) and `skill_state.evidences`
         already holds that `nugget_id`, an improved label or `contradicted` replaces the
-        earlier evidence and replays Beta from the prior. Equal/worse labels, guard blocks,
-        and `out_of_evidence` keep the old evidence and Beta unchanged.
+        earlier evidence in place and replays Beta from the prior. Equal/worse labels,
+        guard blocks, and `out_of_evidence` keep the old evidence and Beta unchanged.
     """
     cfg = config or PolicyConfig()
     nugget_by_id: dict[str, CardNuggetSnapshot] = {n.nugget_id: n for n in active_card.nuggets}
@@ -212,28 +211,11 @@ def update_skill_state(
             ):
                 continue
 
-            at_old_pos = list(evidences_list)
-            at_old_pos[existing_idx] = new_ev
-            beta_old, seen_old = replay_skill_beta(
-                at_old_pos, claimed_in_cv=claimed_in_cv, config=cfg
+            evidences_list[existing_idx] = new_ev
+            beta, seen_tuple = replay_skill_beta(
+                evidences_list, claimed_in_cv=claimed_in_cv, config=cfg
             )
-            if grade.label == NuggetLabel.CONTRADICTED:
-                evidences_list = at_old_pos
-                beta, seen_order = beta_old, list(seen_old)
-            else:
-                at_front = [
-                    new_ev,
-                    *(ev for i, ev in enumerate(evidences_list) if i != existing_idx),
-                ]
-                beta_front, seen_front = replay_skill_beta(
-                    at_front, claimed_in_cv=claimed_in_cv, config=cfg
-                )
-                if beta_front.mean > beta_old.mean:
-                    evidences_list = at_front
-                    beta, seen_order = beta_front, list(seen_front)
-                else:
-                    evidences_list = at_old_pos
-                    beta, seen_order = beta_old, list(seen_old)
+            seen_order = list(seen_tuple)
             seen_chunks = set(seen_order)
             continue
 

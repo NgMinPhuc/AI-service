@@ -280,9 +280,106 @@ def test_l1_grade_context_bounds_and_no_pii() -> None:
     grades = parse_l1_grades(
         {"nugget_grades": [{"nugget_id": "n-0", "label": "covered", "quote": "one thread"}]},
         nuggets[:2],
+        answer_text="The GIL allows one thread at a time.",
     )
     assert grades[0].label == NuggetLabel.COVERED
+    assert grades[0].quote == "one thread"
     assert grades[1].label == NuggetLabel.MISSING
+
+
+def test_parse_l1_grades_verifies_candidate_quotes(caplog: pytest.LogCaptureFixture) -> None:
+    nuggets = [
+        CardNuggetSnapshot(f"n-{i}", f"Nugget {i}", NuggetImportance.CORE, (f"ch-{i}",))
+        for i in range(5)
+    ]
+    long_span = " ".join(f"token{i}" for i in range(60))  # > 240 chars
+    answer = (
+        "It’s a well–known fact—CPython’s GIL serializes bytecode execution. "
+        "Middle filler sentence. "
+        f"I/O-bound threads release the GIL. {long_span}"
+    )
+
+    with caplog.at_level("WARNING", logger="ai_service.application.session.grade_context"):
+        grades = parse_l1_grades(
+            {
+                "nugget_grades": [
+                    # Normalised case, whitespace, typographic quotes/dashes, surrounding quotes
+                    {
+                        "nugget_id": "n-0",
+                        "label": "covered",
+                        "quote": '  "it\'s a well-known   fact-cpython\'s gil"  ',
+                    },
+                    # Ellipsis-joined parts in order (both ... and …)
+                    {
+                        "nugget_id": "n-1",
+                        "label": "covered",
+                        "quote": "serializes bytecode execution… I/O-bound threads release the GIL",
+                    },
+                    # Fabricated quote -> cleared, label preserved
+                    {
+                        "nugget_id": "n-2",
+                        "label": "partial",
+                        "quote": "Python has no GIL at all",
+                    },
+                    # Glued non-adjacent sentences without ellipsis -> cleared, label preserved
+                    {
+                        "nugget_id": "n-3",
+                        "label": "covered",
+                        "quote": (
+                            "serializes bytecode execution. "
+                            "I/O-bound threads release the GIL."
+                        ),
+                    },
+                    # Valid quote longer than 240 chars -> verified before truncation, then cut
+                    {
+                        "nugget_id": "n-4",
+                        "label": "covered",
+                        "quote": long_span,
+                    },
+                ]
+            },
+            nuggets,
+            answer_text=answer,
+        )
+
+    assert grades[0].label == NuggetLabel.COVERED
+    assert grades[0].quote == '"it\'s a well-known   fact-cpython\'s gil"'
+    assert grades[1].label == NuggetLabel.COVERED
+    assert grades[1].quote == "serializes bytecode execution… I/O-bound threads release the GIL"
+    assert grades[2].label == NuggetLabel.PARTIAL
+    assert grades[2].quote == ""
+    assert grades[3].label == NuggetLabel.COVERED
+    assert grades[3].quote == ""
+    assert grades[4].label == NuggetLabel.COVERED
+    assert len(grades[4].quote) <= 240
+    assert grades[4].quote.startswith("token0 token1")
+
+    # Logged count of dropped quotes without leaking any user text
+    assert any(
+        "Dropped 2 unverified L1 candidate quote(s)" in rec.message for rec in caplog.records
+    )
+    for rec in caplog.records:
+        assert "Python has no GIL" not in rec.message
+        assert "serializes bytecode" not in rec.message
+
+
+def test_parse_l1_grades_rejects_out_of_order_ellipsis_quote() -> None:
+    nuggets = [CardNuggetSnapshot("n-0", "Nugget 0", NuggetImportance.CORE, ("ch-0",))]
+    grades = parse_l1_grades(
+        {
+            "nugget_grades": [
+                {
+                    "nugget_id": "n-0",
+                    "label": "covered",
+                    "quote": "second part... first part",
+                }
+            ]
+        },
+        nuggets,
+        answer_text="first part then second part",
+    )
+    assert grades[0].label == NuggetLabel.COVERED
+    assert grades[0].quote == ""
 
 
 def test_code_guard_length_bounds() -> None:
