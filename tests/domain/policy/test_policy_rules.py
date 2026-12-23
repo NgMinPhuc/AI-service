@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -19,6 +20,7 @@ from ai_service.domain.policy import (
     NuggetLabel,
     PolicyAction,
     PolicyConfig,
+    SessionState,
     SkillLevel,
     SkillState,
     advance_difficulty,
@@ -509,3 +511,50 @@ def test_j5_single_skill_not_finished_after_one_strong_turn() -> None:
     assert updated_skill.beta == BetaParams(5.0, 1.0)
     assert updated_skill.beta.variance >= PolicyConfig().variance_threshold
     assert action != PolicyAction.END_SESSION
+
+
+def _state_after_turns(max_turns: int, skills: tuple[str, ...], turns_asked: int) -> SessionState:
+    profile = CandidateProfile(
+        cv_id="cv",
+        jd_id="jd",
+        jd_skills=tuple(JdSkill(s, SkillLevel.MID, 1.0) for s in skills),
+    )
+    state = init_session_state(
+        "s1", profile, available_skills=set(skills), max_turns=max_turns
+    )
+    first = state.skill_queue[0]
+    asked = replace(state.skill_states[first], turns_asked=turns_asked)
+    return replace(
+        state,
+        total_turns=turns_asked,
+        skill_states={**state.skill_states, first: asked},
+    )
+
+
+@pytest.mark.parametrize(
+    ("max_turns", "skills", "turns_asked", "expected"),
+    [
+        # Short session: after two turns the next skill comes first, even with a core gap.
+        (3, ("a", "b", "c"), 1, PolicyAction.PROBE),
+        (3, ("a", "b", "c"), 2, PolicyAction.SWITCH_SKILL),
+        # Two skills share five turns as 3 + 2.
+        (5, ("a", "b"), 2, PolicyAction.PROBE),
+        (5, ("a", "b"), 3, PolicyAction.SWITCH_SKILL),
+        # A single skill keeps the whole short session.
+        (7, ("a",), 5, PolicyAction.PROBE),
+        # A longer session keeps the follow-up at the four-turn cap.
+        (15, ("a", "b"), 4, PolicyAction.PROBE),
+    ],
+)
+def test_short_session_spreads_turns_over_skills(
+    max_turns: int, skills: tuple[str, ...], turns_asked: int, expected: PolicyAction
+) -> None:
+    state = _state_after_turns(max_turns, skills, turns_asked)
+    missing = (NuggetEvidence("a", "n", "t", NuggetImportance.CORE, NuggetLabel.MISSING),)
+    assert decide_next_action(state, missing)[0] == expected
+
+
+def test_single_skill_short_session_does_not_end_early() -> None:
+    state = _state_after_turns(7, ("a",), 5)
+    covered = (NuggetEvidence("a", "n", "t", NuggetImportance.CORE, NuggetLabel.COVERED),)
+    assert decide_next_action(state, covered)[0] == PolicyAction.ADVANCE

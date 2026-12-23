@@ -28,6 +28,8 @@ class PolicyConfig:
     prior_unclaimed: tuple[float, float] = (1.0, 1.0)
     variance_threshold: float = 0.01
     max_turns_per_skill: int = 4
+    short_session_max_turns: int = 7
+    short_session_min_turns_per_skill: int = 2
     default_max_turns: int = 15
     max_consecutive_guard_blocks: int = 2
     ci_level: float = 0.95
