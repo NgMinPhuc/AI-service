@@ -26,7 +26,7 @@ class PolicyConfig:
     contradicted_multiplier: float = 1.5
     prior_claimed: tuple[float, float] = (2.0, 1.0)
     prior_unclaimed: tuple[float, float] = (1.0, 1.0)
-    variance_threshold: float = 0.02
+    variance_threshold: float = 0.01
     max_turns_per_skill: int = 4
     default_max_turns: int = 15
     max_consecutive_guard_blocks: int = 2

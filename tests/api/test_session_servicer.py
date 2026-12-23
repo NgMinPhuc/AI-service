@@ -219,7 +219,7 @@ class _ControllableReranker(FakeReranker):
         *,
         top_n: int = 5,
     ) -> list[Chunk]:
-        score = 0.05 if self.force_off_topic else 0.90
+        score = 0.01 if self.force_off_topic else 0.90
         scored = [replace(c, score=score) for c in chunks]
         return scored[:top_n]
 

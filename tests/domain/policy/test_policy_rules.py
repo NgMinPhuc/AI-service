@@ -99,7 +99,7 @@ def test_beta_update_table_matches_policy(
     assert updated.beta == pytest.approx(expected_beta)
 
 
-def test_chunk_counted_once_per_skill_and_out_of_evidence_adds_study_chunks() -> None:
+def test_every_nugget_updates_beta_and_out_of_evidence_adds_study_chunks() -> None:
     card = ActiveCardState(
         card_id="c1",
         skill_id="python",
@@ -124,8 +124,9 @@ def test_chunk_counted_once_per_skill_and_out_of_evidence_adds_study_chunks() ->
         ),
     )
 
-    # n1 updated alpha (+1.0), n2 skipped because ch1 already seen, n3 out_of_evidence unchanged.
-    assert updated.beta == BetaParams(2.0, 1.0)
+    # Both n1 and n2 update alpha (+1.0 each) even though they share ch1;
+    # seen_chunk_ids is still recorded, and n3 out_of_evidence leaves Beta unchanged.
+    assert updated.beta == BetaParams(3.0, 1.0)
     assert updated.seen_chunk_ids == ("ch1",)
     assert updated.study_chunk_ids == ("ch_study",)
     assert len(evidences) == 3
@@ -200,9 +201,9 @@ def test_action_selection_priority_and_switch_conditions() -> None:
     )
     assert decide_next_action(state, ev_adv) == (PolicyAction.ADVANCE, None)
 
-    # 4. Switch when variance < 0.02
-    low_var_skill = SkillState(skill_id="python", beta=BetaParams(10.0, 2.0), turns_asked=1)
-    assert low_var_skill.beta.variance < 0.02
+    # 4. Switch when variance < 0.01
+    low_var_skill = SkillState(skill_id="python", beta=BetaParams(14.0, 2.0), turns_asked=1)
+    assert low_var_skill.beta.variance < 0.01
     s_low_var = type(state)(
         **{**state.__dict__, "skill_states": {**state.skill_states, "python": low_var_skill}}
     )
@@ -361,3 +362,150 @@ def test_property_beta_positive_turns_bounded_no_premature_repeat() -> None:
             asked.append(picked.card_id)
             snap = snapshot_card(picked, "python")
             assert snap.card_id == picked.card_id
+
+
+def _five_nugget_card(*, shared_chunks: bool) -> ActiveCardState:
+    chunks = (
+        (("ch1",), ("ch1",), ("ch2",), ("ch1",), ("ch2",))
+        if shared_chunks
+        else (("ch1",), ("ch2",), ("ch3",), ("ch4",), ("ch5",))
+    )
+    return ActiveCardState(
+        card_id="c-5n",
+        skill_id="python",
+        kind=CardKind.MAIN,
+        difficulty=2,
+        question_text="Explain GIL",
+        nuggets=(
+            CardNuggetSnapshot("n1", "Core 1", NuggetImportance.CORE, chunks[0]),
+            CardNuggetSnapshot("n2", "Core 2", NuggetImportance.CORE, chunks[1]),
+            CardNuggetSnapshot("n3", "Core 3", NuggetImportance.CORE, chunks[2]),
+            CardNuggetSnapshot("n4", "Detail 1", NuggetImportance.DETAIL, chunks[3]),
+            CardNuggetSnapshot("n5", "Detail 2", NuggetImportance.DETAIL, chunks[4]),
+        ),
+    )
+
+
+def test_j5_exact_beta_scores_with_and_without_shared_chunks() -> None:
+    """3 core + 2 detail (weight 4.0) give exact expected means regardless of chunk sharing."""
+    for shared_chunks in (False, True):
+        card = _five_nugget_card(shared_chunks=shared_chunks)
+
+        # Prior (1, 1)
+        ss_unclaimed = SkillState(skill_id="python", beta=initial_beta(claimed_in_cv=False))
+        all_missing = [NuggetGrade(n.nugget_id, NuggetLabel.MISSING) for n in card.nuggets]
+        all_covered = [NuggetGrade(n.nugget_id, NuggetLabel.COVERED) for n in card.nuggets]
+        all_partial = [NuggetGrade(n.nugget_id, NuggetLabel.PARTIAL) for n in card.nuggets]
+
+        u_miss, _ = update_skill_state(ss_unclaimed, card, all_missing)
+        u_cov, _ = update_skill_state(ss_unclaimed, card, all_covered)
+        u_part, _ = update_skill_state(ss_unclaimed, card, all_partial)
+        assert u_miss.beta.mean == pytest.approx(1.0 / 6.0)
+        assert u_cov.beta.mean == pytest.approx(5.0 / 6.0)
+        assert u_part.beta.mean == pytest.approx(0.5)
+
+        # Prior (2, 1)
+        ss_claimed = SkillState(skill_id="python", beta=initial_beta(claimed_in_cv=True))
+        c_miss, _ = update_skill_state(ss_claimed, card, all_missing, claimed_in_cv=True)
+        c_cov, _ = update_skill_state(ss_claimed, card, all_covered, claimed_in_cv=True)
+        assert c_miss.beta.mean == pytest.approx(2.0 / 7.0)
+        assert c_cov.beta.mean == pytest.approx(6.0 / 7.0)
+
+
+def test_j5_two_guard_blocks_mark_all_shared_chunk_nuggets_missing() -> None:
+    profile = CandidateProfile(
+        cv_id="cv",
+        jd_id="jd",
+        jd_skills=(JdSkill("python", SkillLevel.MID, 1.0),),
+    )
+    state = init_session_state("s1", profile, available_skills={"python"})
+    card = _five_nugget_card(shared_chunks=True)
+    state = type(state)(**{**state.__dict__, "current_card": card})
+
+    s1, act1, _, _ = apply_guard_block(state)
+    assert act1 == PolicyAction.REPEAT
+    s2, act2, _, ev2 = apply_guard_block(s1)
+    assert act2 != PolicyAction.REPEAT
+    assert len(ev2) == 5
+    assert all(e.label == NuggetLabel.MISSING for e in ev2)
+    assert s2.skill_states["python"].beta.mean == pytest.approx(1.0 / 6.0)
+
+
+def test_j5_followup_missing_to_covered_raises_score_with_shared_chunk() -> None:
+    """Follow-up turning missing->covered raises Beta mean even when chunk is shared."""
+    main_card = ActiveCardState(
+        card_id="c-main",
+        skill_id="python",
+        kind=CardKind.MAIN,
+        difficulty=2,
+        question_text="Q1",
+        nuggets=(
+            CardNuggetSnapshot("n1", "Core 1", NuggetImportance.CORE, ("ch1",)),
+            CardNuggetSnapshot("n2", "Core 2", NuggetImportance.CORE, ("ch1",)),
+        ),
+    )
+    ss0 = SkillState(skill_id="python", beta=BetaParams(1.0, 1.0))
+    ss1, _ = update_skill_state(
+        ss0,
+        main_card,
+        grades=(
+            NuggetGrade("n1", NuggetLabel.COVERED, quote="c1"),
+            NuggetGrade("n2", NuggetLabel.MISSING),
+        ),
+    )
+    assert ss1.beta == BetaParams(2.0, 2.0)
+
+    probe_card = ActiveCardState(
+        card_id="c-probe",
+        skill_id="python",
+        kind=CardKind.PROBE,
+        difficulty=2,
+        question_text="Q2",
+        nuggets=(CardNuggetSnapshot("n2", "Core 2", NuggetImportance.CORE, ("ch1",)),),
+    )
+    ss2, _ = update_skill_state(
+        ss1,
+        probe_card,
+        grades=(NuggetGrade("n2", NuggetLabel.COVERED, quote="c2"),),
+    )
+    # n2 replaced in place (not counted twice): Beta(1+1+1, 1) = Beta(3, 1), mean 0.75 > 0.5.
+    assert ss2.beta == BetaParams(3.0, 1.0)
+    assert ss2.beta.mean > ss1.beta.mean
+    assert len(ss2.evidences) == 2
+
+
+def test_j5_single_skill_not_finished_after_one_strong_turn() -> None:
+    """With variance_threshold=0.01, Beta(5, 1) (variance ~0.0198) does not end the session."""
+    profile = CandidateProfile(
+        cv_id="cv",
+        jd_id="jd",
+        jd_skills=(JdSkill("python", SkillLevel.MID, 1.0),),
+    )
+    state = init_session_state("s1", profile, available_skills={"python"})
+    card = _five_nugget_card(shared_chunks=False)
+    grades = [NuggetGrade(n.nugget_id, NuggetLabel.COVERED) for n in card.nuggets]
+
+    updated_skill, turn_evidences = update_skill_state(
+        state.skill_states["python"], card, grades
+    )
+    updated_skill = SkillState(
+        skill_id=updated_skill.skill_id,
+        beta=updated_skill.beta,
+        turns_asked=1,
+        current_difficulty=updated_skill.current_difficulty,
+        seen_chunk_ids=updated_skill.seen_chunk_ids,
+        evidences=updated_skill.evidences,
+        study_chunk_ids=updated_skill.study_chunk_ids,
+    )
+    state_after = type(state)(
+        **{
+            **state.__dict__,
+            "current_card": card,
+            "total_turns": 1,
+            "skill_states": {"python": updated_skill},
+        }
+    )
+    action, _ = decide_next_action(state_after, turn_evidences)
+    assert updated_skill.beta == BetaParams(5.0, 1.0)
+    assert updated_skill.beta.variance >= PolicyConfig().variance_threshold
+    assert action != PolicyAction.END_SESSION
