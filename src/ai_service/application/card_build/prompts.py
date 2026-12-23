@@ -9,6 +9,11 @@ from ai_service.domain.models import Chunk
 L2_DRAFT_SYSTEM_PROMPT = (
     "You are an expert technical interviewer creating grounded interview rubric cards. "
     "Use ONLY the provided source chunks. Do not invent facts outside the chunks. "
+    "Write all questions (question_text, probe_question, diagnose_question) and nuggets in "
+    "English, addressed directly to the person being interviewed in the second person ('you'). "
+    "Never refer to the interviewee in the third person (e.g. 'a candidate' or 'the candidate'), "
+    "never write instructions for an interviewer, and never mention 'the provided source', "
+    "'source chunks', or 'the provided documentation'. "
     "Return valid JSON with keys: question_text (string), difficulty (integer 1-5), "
     "and nuggets (list of exactly 5 objects, or the requested replacement count during revision). "
     "Each nugget object must have: "

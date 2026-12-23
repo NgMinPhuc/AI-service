@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -39,6 +40,59 @@ from ai_service.domain.ports import (
     Reranker,
     VerifierClient,
 )
+
+_META_QUESTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(?:a|the)\s+candidate\b(?!\s+key\b)", re.IGNORECASE),
+    re.compile(r"\b(?:an?|the)\s+interviewer\b", re.IGNORECASE),
+    re.compile(r"\b(?:create|write|draft|ask)\s+a\s+question\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:the\s+)?provided\s+(?:source|sources|documentation|docs|chunks?|material|text|context)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bsource\s+chunks?\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:in|from|according\s+to)\s+the\s+(?:provided\s+)?(?:source\s+material|given\s+chunks?)\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+_LEADER_ELECTION_RE = re.compile(r"(?i)\b(?:raft|paxos|quorum|leader\s+election|followers?)\b")
+
+
+def check_question_quality(text: str) -> str | None:
+    """Return a short reason if a question is non-English or meta-phrased, else None.
+
+    Narrow by design: technical terms like 'candidate key', 'release candidate',
+    'source code', and 'documentation' as the subject of a question pass.
+    """
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+
+    latin_letters = 0
+    non_latin_letters = 0
+    for ch in cleaned:
+        if ch.isalpha():
+            if "LATIN" in unicodedata.name(ch, ""):
+                latin_letters += 1
+            else:
+                non_latin_letters += 1
+
+    total_letters = latin_letters + non_latin_letters
+    if total_letters > 0 and non_latin_letters > latin_letters:
+        return "non_english_question"
+
+    # In leader election "a candidate" is a node state, not the interviewee.
+    checked = cleaned
+    if _LEADER_ELECTION_RE.search(cleaned):
+        checked = re.sub(r"(?i)\b(?:a|the)\s+candidate\b", "", cleaned)
+    for pattern in _META_QUESTION_PATTERNS:
+        if pattern.search(checked):
+            return "meta_interview_or_source_reference"
+
+    return None
+
 
 _STOPWORDS = frozenset(
     {
@@ -117,11 +171,7 @@ class CardBuildDeps:
 
 def extract_terms(text: str) -> set[str]:
     """Extract normalized domain/code terms (len >= 3, non-stopword) from text."""
-    return {
-        tok.lower()
-        for tok in _TOKEN_RE.findall(text)
-        if tok.lower() not in _STOPWORDS
-    }
+    return {tok.lower() for tok in _TOKEN_RE.findall(text) if tok.lower() not in _STOPWORDS}
 
 
 def has_term_overlap(nugget_text: str, evidence_texts: Sequence[str]) -> bool:
@@ -378,9 +428,7 @@ def is_valid_evidence_quote(
     if not norm_quote:
         return False
     return any(
-        _quote_matches_chunk(norm_quote, chunk_map[cid])
-        for cid in chunk_ids
-        if cid in chunk_map
+        _quote_matches_chunk(norm_quote, chunk_map[cid]) for cid in chunk_ids if cid in chunk_map
     )
 
 
@@ -600,9 +648,30 @@ async def node_verify(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
         # Keyword overlap is a diagnostic flag only; never downgrades verdict.
         term_ok = has_term_overlap(nugget["text"], cited)
         # Bad probe/diagnose marks only that question for fix; never downgrades the nugget.
-        probe_ok = True if not nugget["probe_question"] else bool(res.get("probe_ok", True))
-        diag_ok = True if not nugget["diagnose_question"] else bool(res.get("diagnose_ok", True))
-        reason = str(res.get("reason", "")).strip()
+        probe_issue = (
+            check_question_quality(nugget["probe_question"]) if nugget["probe_question"] else None
+        )
+        diag_issue = (
+            check_question_quality(nugget["diagnose_question"])
+            if nugget["diagnose_question"]
+            else None
+        )
+        probe_ok = (
+            True
+            if not nugget["probe_question"]
+            else (bool(res.get("probe_ok", True)) and probe_issue is None)
+        )
+        diag_ok = (
+            True
+            if not nugget["diagnose_question"]
+            else (bool(res.get("diagnose_ok", True)) and diag_issue is None)
+        )
+        reason_parts = [str(res.get("reason", "")).strip()]
+        if probe_issue:
+            reason_parts.append(f"probe:{probe_issue}")
+        if diag_issue:
+            reason_parts.append(f"diagnose:{diag_issue}")
+        reason = "; ".join(p for p in reason_parts if p)
 
         verified_list.append(
             VerifiedNuggetPayload(
@@ -615,9 +684,19 @@ async def node_verify(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
             )
         )
 
+    raw_metadata = dict(state.get("raw_metadata", {}))
+    main_q_issue = check_question_quality(state.get("draft_question", ""))
+    if main_q_issue is not None:
+        raw_metadata["question_flagged"] = True
+        raw_metadata["question_issue"] = main_q_issue
+    else:
+        raw_metadata.pop("question_flagged", None)
+        raw_metadata.pop("question_issue", None)
+
     return {
         "verified_nuggets": verified_list,
         "cost_usd": total_cost,
+        "raw_metadata": raw_metadata,
     }
 
 
@@ -627,11 +706,12 @@ def route_after_verify(state: CardBuildState, max_revisions: int = 1, min_nugget
     Routes:
       - "store": >= min_nuggets supported (no issues left, or revision budget used)
       - "expand_and_revise": any unsupported nugget and revision_count < max_revisions
-      - "revise_from_chunks": any contradicted nugget and revision_count < max_revisions
-      - "drop": < min_nuggets viable nuggets
+      - "revise_from_chunks": contradicted nugget or flagged main question (< max_revisions)
+      - "drop": < min_nuggets viable nuggets (or flagged main question after max_revisions)
     """
     verified = state.get("verified_nuggets", [])
     revision_count = state.get("revision_count", 0)
+    question_flagged = bool(state.get("raw_metadata", {}).get("question_flagged", False))
 
     # Drop 'insufficient' nuggets
     remaining = [n for n in verified if n["verdict"] != "insufficient"]
@@ -639,15 +719,17 @@ def route_after_verify(state: CardBuildState, max_revisions: int = 1, min_nugget
     unsupported = [n for n in remaining if n["verdict"] == "unsupported"]
     contradicted = [n for n in remaining if n["verdict"] == "contradicted"]
 
-    if not unsupported and not contradicted:
+    if not unsupported and not contradicted and not question_flagged:
         return "store" if len(supported) >= min_nuggets else "drop"
 
     if revision_count >= max_revisions:
+        if question_flagged:
+            return "drop"
         return "store" if len(supported) >= min_nuggets else "drop"
 
     if unsupported:
         return "expand_and_revise"
-    if contradicted:
+    if contradicted or question_flagged:
         return "revise_from_chunks"
     return "drop"
 
@@ -726,6 +808,12 @@ async def node_revise(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
     question_flagged = bool(state.get("raw_metadata", {}).get("question_flagged", False))
 
     issues: list[str] = []
+    if question_flagged:
+        q_issue = str(state.get("raw_metadata", {}).get("question_issue", "invalid question"))
+        issues.append(
+            f"- [fix main_question] Rewrite question_text in English addressed directly to the "
+            f"interviewee ('you') without meta-references (reason: {q_issue})"
+        )
     for n in verified_nuggets:
         reason_suffix = f" (reason: {n['reason']})" if n.get("reason") else ""
         if n["verdict"] != "supported":
@@ -739,15 +827,13 @@ async def node_revise(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
                 )
                 if not ok
             ]
-            issues.append(
-                f"- [fix {'+'.join(bad_qs)}] {n['text']}{reason_suffix}"
-            )
+            issues.append(f"- [fix {'+'.join(bad_qs)}] {n['text']}{reason_suffix}")
     feedback = (
         f"Route={route}. Fix or replace these nuggets/questions using ONLY the provided chunks:\n"
         + "\n".join(issues)
     )
 
-    if needed == 0:
+    if needed == 0 and not question_flagged:
         return {
             "chunks": chunks,
             "draft_question": existing_question,
@@ -813,12 +899,13 @@ async def node_revise(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
 async def node_store(state: CardBuildState, deps: CardBuildDeps) -> CardBuildState:
     """Persist verified main card + per-nugget probe & diagnose cards to CardBank."""
     skill_id = state["skill_id"]
-    supported = [
-        n for n in state.get("verified_nuggets", []) if n["verdict"] == "supported"
-    ]
+    supported = [n for n in state.get("verified_nuggets", []) if n["verdict"] == "supported"]
     if _is_placeholder_question(state.get("draft_question", "")):
         reason = "missing_question"
         return {"status": "dropped", "skip_reason": reason, "drop_reason": reason}
+    main_q_issue = check_question_quality(state.get("draft_question", ""))
+    if main_q_issue is not None:
+        return {"status": "dropped", "skip_reason": main_q_issue, "drop_reason": main_q_issue}
     if len(supported) < deps.config.min_nuggets:
         reason = "fewer_than_min_verified_nuggets"
         return {"status": "dropped", "skip_reason": reason, "drop_reason": reason}
@@ -830,9 +917,7 @@ async def node_store(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSta
     for item in supported:
         nugget_id = f"nug_{uuid.uuid4().hex[:12]}"
         importance = (
-            NuggetImportance.CORE
-            if item["importance"] == "core"
-            else NuggetImportance.DETAIL
+            NuggetImportance.CORE if item["importance"] == "core" else NuggetImportance.DETAIL
         )
         nugget_models.append(
             Nugget(

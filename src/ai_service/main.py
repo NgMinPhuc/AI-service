@@ -77,7 +77,7 @@ async def _check_db_ready(pool: AsyncConnectionPool[Any]) -> None:
 
 
 async def _load_running_jobs(pool: AsyncConnectionPool[Any]) -> list[BuildJob]:
-    """Load any jobs left in RUNNING state from a previous process lifecycle."""
+    """Load any jobs left in RUNNING or QUEUED state from a previous process lifecycle."""
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(
             """
@@ -85,10 +85,10 @@ async def _load_running_jobs(pool: AsyncConnectionPool[Any]) -> list[BuildJob]:
                    failed_items, cards_created, cards_verified,
                    estimated_cost_usd, error_message, started_at, finished_at
             FROM build_jobs
-            WHERE status = %s
+            WHERE status IN (%s, %s)
             ORDER BY started_at ASC NULLS LAST
             """,
-            (BuildJobStatus.RUNNING.value,),
+            (BuildJobStatus.RUNNING.value, BuildJobStatus.QUEUED.value),
         )
         rows = await cur.fetchall()
     return [

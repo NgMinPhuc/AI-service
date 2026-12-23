@@ -181,8 +181,11 @@ def skill_turn_cap(state: SessionState, config: PolicyConfig | None = None) -> i
 
     A short session spreads its turns over the queued skills, with at least a main question and
     a follow-up each. With few skills the cap grows so the session can still use every turn.
+    A single-skill session may spend all its turns on that skill.
     """
     cfg = config or PolicyConfig()
+    if len(state.skill_queue) == 1:
+        return max(1, state.max_turns)
     if state.max_turns > cfg.short_session_max_turns or not state.skill_queue:
         return cfg.max_turns_per_skill
     fair_share = -(-state.max_turns // len(state.skill_queue))
@@ -203,7 +206,8 @@ def decide_next_action(
       - 2. Core nugget `MISSING` or `PARTIAL` -> `PROBE`
       - 3. Otherwise (no diagnose/probe pending):
           - `SWITCH_SKILL` (or `END_SESSION` if last skill) if `variance < threshold`
-            or `turns_asked >= skill_turn_cap(state)`.
+            or `turns_asked >= skill_turn_cap(state)`. A single-skill session ignores the
+            variance: there is nothing to switch to, and the user chose the number of turns.
           - Else -> `ADVANCE`.
     """
     cfg = config or PolicyConfig()
@@ -250,9 +254,8 @@ def decide_next_action(
 
     # 3. Switch skill when Var < threshold or T_max reached (only if no diagnose/probe pending)
     should_switch = (
-        skill_state.beta.variance < cfg.variance_threshold
-        or skill_state.turns_asked >= turn_cap
-    )
+        len(state.skill_queue) > 1 and skill_state.beta.variance < cfg.variance_threshold
+    ) or skill_state.turns_asked >= turn_cap
     if should_switch:
         if not has_next_skill:
             return PolicyAction.END_SESSION, None

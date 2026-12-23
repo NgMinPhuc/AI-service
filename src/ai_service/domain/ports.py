@@ -58,7 +58,7 @@ class Reranker(Protocol):
 
 
 class LLMClient(Protocol):
-    """Structured LLM client (L1 grading / L2 card generation)."""
+    """Structured LLM client (L1 grading / L2 card generation / L5 report)."""
 
     async def generate_json(
         self,
@@ -67,6 +67,8 @@ class LLMClient(Protocol):
         user_prompt: str,
         model_id: str,
         max_tokens: int = 1024,
+        usage_kind: str = "L1",
+        trace_id: str | None = None,
     ) -> tuple[dict[str, Any], TurnCost]: ...
 
 

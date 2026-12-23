@@ -111,10 +111,10 @@ class InProcessJobRunner:
         running_jobs: list[BuildJob],
         resume_handler: Callable[[BuildJob], Awaitable[None]],
     ) -> list[str]:
-        """Resume jobs left in RUNNING state after a process restart/kill."""
+        """Resume jobs left in RUNNING or QUEUED state after a process restart/kill."""
         resumed_ids: list[str] = []
         for job in running_jobs:
-            if job.status != BuildJobStatus.RUNNING:
+            if job.status not in (BuildJobStatus.RUNNING, BuildJobStatus.QUEUED):
                 continue
 
             def _make_factory(target: BuildJob) -> JobCoroFactory:

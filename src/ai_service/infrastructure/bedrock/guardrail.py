@@ -13,7 +13,7 @@ from typing import Any
 import boto3
 
 from ai_service.domain.errors import ExternalServiceError
-from ai_service.domain.models import GuardVerdict
+from ai_service.domain.models import GuardVerdict, TurnCost
 from ai_service.infrastructure.bedrock.retry import run_with_deadline_retry
 from ai_service.infrastructure.cost.pricing import ModelPrice, estimate_search_cost_usd
 from ai_service.infrastructure.cost.tracker import CostTracker, UsageKind, UsageRecord
@@ -50,8 +50,18 @@ class BedrockGuardrailClient:
         trace_id: str | None = None,
     ) -> tuple[GuardVerdict, str]:
         """GuardClient port: check candidate text via Bedrock ApplyGuardrail."""
+        verdict, reason, _cost = await self.check_input_with_cost(text, trace_id=trace_id)
+        return verdict, reason
+
+    async def check_input_with_cost(
+        self,
+        text: str,
+        *,
+        trace_id: str | None = None,
+    ) -> tuple[GuardVerdict, str, TurnCost]:
+        """Check candidate text via Bedrock ApplyGuardrail and return its cost."""
         if not text.strip():
-            return GuardVerdict.ALLOW, "empty_input"
+            return GuardVerdict.ALLOW, "empty_input", TurnCost()
         if not self._guardrail_id:
             raise ExternalServiceError(
                 "Bedrock G1 guardrail is not configured (BEDROCK_GUARDRAIL_ID)"
@@ -93,8 +103,8 @@ class BedrockGuardrailClient:
             raise ExternalServiceError("Bedrock G1 guardrail request failed") from exc
 
         latency_ms = int((time.monotonic() - started) * 1000)
+        cost_usd = estimate_search_cost_usd("bedrock.guardrail", 1, pricing=self._pricing)
         if self._cost_tracker is not None:
-            cost_usd = estimate_search_cost_usd("bedrock.guardrail", 1, pricing=self._pricing)
             await self._cost_tracker.record(
                 UsageRecord(
                     kind=UsageKind.G1,
@@ -104,6 +114,11 @@ class BedrockGuardrailClient:
                     trace_id=trace_id,
                 )
             )
+        cost = TurnCost(
+            estimated_cost_usd=cost_usd,
+            latency_ms=latency_ms,
+            model_id="bedrock.guardrail",
+        )
 
         action = str(response.get("action", "")).upper()
         if action == "NONE":
@@ -125,7 +140,7 @@ class BedrockGuardrailClient:
                 "latency_ms": latency_ms,
             },
         )
-        return verdict, reason
+        return verdict, reason, cost
 
 
 def _extract_intervention_reason(response: dict[str, Any]) -> str:
