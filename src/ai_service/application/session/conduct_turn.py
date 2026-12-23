@@ -1,4 +1,4 @@
-"""Online turn orchestration: code guard -> retrieve+rerank (off_topic) -> G1 -> L1 -> policy."""
+"""Online turn orchestration: code guard -> retrieve+rerank -> G1 -> L1 (+off_topic) -> policy."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import inspect
 import logging
 import re
 import time
+import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -23,6 +24,7 @@ from ai_service.application.session.agent_retrieval import (
 from ai_service.application.session.grade_context import (
     L1_PROMPT_VERSION,
     build_l1_grade_context,
+    parse_answers_question,
     parse_l1_grades,
 )
 from ai_service.application.session.lead_in import (
@@ -45,6 +47,7 @@ from ai_service.domain.policy import (
     CardPicker,
     CvPassage,
     NuggetEvidence,
+    NuggetLabel,
     PolicyAction,
     PolicyConfig,
     SessionState,
@@ -66,13 +69,172 @@ DEFAULT_MIN_ANSWER_TOKENS = 3
 DEFAULT_MAX_ANSWER_TOKENS = 800
 DEFAULT_RETRIEVE_TOP_K = 20
 DEFAULT_EVIDENCE_TOP_N = 3
-# Measured reranker gap: max truly off-topic score 0.016 vs real answers >= 0.059..0.784.
+# Reranker on-topic fast-pass threshold: a score >= DEFAULT_TAU_OFF is strong evidence the
+# answer is on-topic, so L1 grades it unconditionally. A low score alone does NOT block
+# (short multilingual/Vietnamese answers can score 0.0); instead L1 also returns
+# `answers_question`, and OFF_TOPIC blocks only when reranker score < tau_off AND
+# `answers_question` is false AND no nugget is covered/partial/contradicted.
 DEFAULT_TAU_OFF = 0.05
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;:])\s+|\r?\n+")
 _MIN_SENTENCE_CHARS = 20
 _MAX_SENTENCE_PIECES = 8
 _SYNTH_CHUNK_PREFIXES = ("__card__:", "__card_q__:")
+
+_APOSTROPHE_TRANSLATION = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201a": "'",
+        "\u201b": "'",
+        "\u2032": "'",
+        "\u00b4": "'",
+    }
+)
+_DECLINE_CLAUSE_SPLIT_RE = re.compile(
+    r"[,.;:!?\r\n]+|\b(?:and|but|because|since|therefore|nen|nhung)\b"
+    r"|\bso\s+(?=(?:i|we|em|toi|minh|khong|ko|k)\b)"
+)
+_DECLINE_EDGE_PUNCT_RE = re.compile(r"^[\s\"'()\[\]\-–—]+|[\s\"'()\[\]\-–—]+$")
+_DECLINE_WS_RE = re.compile(r"\s+")
+
+_EN_FILLER_RE = re.compile(
+    r"^(?:sorry|i'?m\s+sorry|i\s+am\s+sorry|my\s+apologies|apologies|"
+    r"thank\s+you|thanks|honestly|frankly|actually|unfortunately|"
+    r"to\s+be\s+honest|tbh|well|hmm+|um+|uh+)$"
+)
+_VI_FILLER_RE = re.compile(
+    r"^(?:xin\s+loi|(?:em|toi|minh)\s+xin\s+loi|cam\s+on|(?:em|toi|minh)\s+cam\s+on|"
+    r"da|vang|a|that\s+su|thuc\s+su|thu\s+that|noi\s+that|rat\s+tiec|"
+    r"(?:em|toi|minh)\s+rat\s+tiec)$"
+)
+
+_EN_PREFIX = r"(?:(?:honestly|frankly|actually|unfortunately|sorry|well|tbh|to\s+be\s+honest)\s+)*"
+_EN_OBJ = (
+    r"(?:\s+(?:about|with|on|in|for|to|of))?"
+    r"(?:\s+(?:this|that|it|these|those|this\s+topic|that\s+topic|this\s+question|"
+    r"that\s+question|this\s+area|this\s+part|this\s+concept|this\s+technology|"
+    r"this\s+tool|this\s+framework|this\s+one|the\s+answer|anything|much|at\s+all|"
+    r"yet|before|previously|in\s+detail|in\s+depth|very\s+well|well|either|enough|"
+    r"to\s+(?:this|that|the)(?:\s+question|\s+one)?|right\s+now|off\s+the\s+top\s+of\s+my\s+head|honestly|really))*"
+)
+_EN_NON_ANSWER_PATTERNS = (
+    re.compile(
+        rf"^{_EN_PREFIX}(?:(?:i|we)\s+)?(?:(?:really|honestly)\s+)?"
+        rf"(?:do\s+not|don't|dont)\s+(?:really\s+)?"
+        rf"(?:know|remember|recall|understand|"
+        rf"have\s+(?:an?\s+answer|any\s+idea|much\s+idea|a\s+clue|(?:any\s+)?experience))"
+        rf"{_EN_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_EN_PREFIX}(?:(?:i(?:'m|\s+am)|we(?:'re|\s+are))\s+)?"
+        rf"(?:not\s+(?:really\s+|very\s+|too\s+|so\s+|entirely\s+|quite\s+)?"
+        rf"(?:sure|certain|familiar|confident|clear)|unsure|unfamiliar|clueless|"
+        rf"drawing\s+a\s+blank){_EN_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_EN_PREFIX}(?:(?:i|we)\s+have\s+)?(?:no\s+idea|no\s+clue|not\s+a\s+clue|idk|"
+        rf"(?:no|little|zero|not\s+much)\s+(?:hands[- ]on\s+)?"
+        rf"(?:experience|exposure|knowledge|background|answer)){_EN_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_EN_PREFIX}(?:(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+)?"
+        rf"(?:never|not|haven't|have\s+not)\s+(?:really\s+)?"
+        rf"(?:used|worked(?:\s+with|\s+on)?|done|tried|seen|heard(?:\s+of|\s+about)?|"
+        rf"dealt(?:\s+with)?|touched|implemented|built|configured|encountered|"
+        rf"studied|learned){_EN_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_EN_PREFIX}(?:(?:i|we)\s+)?"
+        rf"(?:can't|cannot|can\s+not|couldn't|could\s+not|(?:am|are)\s+unable\s+to|unable\s+to)\s+"
+        rf"(?:really\s+)?(?:answer|explain|recall|remember|say|tell|help){_EN_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_EN_PREFIX}(?:(?:i(?:'ll|\s+will|'d|\s+would)?|we(?:'ll|\s+will|'d|\s+would)?)\s+"
+        rf"(?:like\s+to\s+)?)?(?:skip|pass(?:\s+on)?){_EN_OBJ}$"
+    ),
+)
+
+_VI_PREFIX = (
+    r"(?:(?:da|vang|a|that\s+su|thuc\s+su|xin\s+loi|hien\s+tai|thu\s+that|noi\s+that|"
+    r"chac\s+la)\s+)*"
+    r"(?:(?:em|toi|minh|ban\s+than\s+(?:em|toi|minh))\s+)?"
+    r"(?:(?:cung|van|hien\s+tai|that\s+su|thuc\s+su)\s+)*"
+)
+_VI_OBJ = (
+    r"(?:\s+(?:ve|voi|den|toi|cho))?"
+    r"(?:\s+(?:cai\s+nay|dieu\s+nay|van\s+de\s+nay|phan\s+nay|cau\s+nay|cau\s+hoi\s+nay|"
+    r"chu\s+de\s+nay|kien\s+thuc\s+nay|cong\s+nghe\s+nay|mang\s+nay|noi\s+dung\s+nay|"
+    r"no|nay|do|day|gi|nhieu|ro|lam|qua|bao\s+gio|truoc\s+day|lan\s+nao|het|ca|dau|"
+    r"a|nha|nhe|luon))*"
+)
+_VI_NON_ANSWER_PATTERNS = (
+    re.compile(
+        rf"^{_VI_PREFIX}(?:khong|ko|k|chua)\s+"
+        rf"(?:biet|ro|chac|chac\s+chan|nho|hieu|nam\s+ro|nam\s+duoc|"
+        rf"co\s+kinh\s+nghiem|co\s+kien\s+thuc|co\s+cau\s+tra\s+loi){_VI_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_VI_PREFIX}(?:khong|ko|k)\s+"
+        rf"(?:tra\s+loi|giai\s+thich|nho|biet)\s+(?:duoc|noi){_VI_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_VI_PREFIX}(?:chua|khong|ko|k)\s+(?:tung\s+)?"
+        rf"(?:lam|dung|su\s+dung|tiep\s+xuc|dung\s+den|dung\s+toi|cham\s+toi|"
+        rf"hoc|tim\s+hieu|trien\s+khai|gap|trai\s+qua|lam\s+viec){_VI_OBJ}$"
+    ),
+    re.compile(rf"^{_VI_PREFIX}(?:cho\s+(?:em|toi|minh)\s+)?(?:bo\s+qua|pass|skip){_VI_OBJ}$"),
+)
+
+
+def _normalize_for_decline_check(text: str) -> str:
+    """Lowercase, normalize apostrophes, and strip diacritics (including Vietnamese đ)."""
+    normalized = unicodedata.normalize("NFKC", text).translate(_APOSTROPHE_TRANSLATION)
+    normalized = normalized.replace("đ", "d").replace("Đ", "d").casefold()
+    decomposed = unicodedata.normalize("NFD", normalized)
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return _DECLINE_WS_RE.sub(" ", stripped).strip()
+
+
+def _is_decline_clause(clause: str) -> bool:
+    return any(p.match(clause) for p in _EN_NON_ANSWER_PATTERNS) or any(
+        p.match(clause) for p in _VI_NON_ANSWER_PATTERNS
+    )
+
+
+def _is_filler_clause(clause: str) -> bool:
+    return bool(_EN_FILLER_RE.match(clause) or _VI_FILLER_RE.match(clause))
+
+
+def is_honest_decline(answer_text: str) -> bool:
+    """Return True if the entire answer is only a statement of not knowing/not having done it.
+
+    Conservative: every non-empty sentence or clause must be either a non-answer
+    (English or Vietnamese, with or without diacritics) or a short filler such as
+    'sorry', and at least one clause must be a non-answer.
+    """
+    normalized = _normalize_for_decline_check(answer_text)
+    if not normalized:
+        return False
+
+    raw_clauses = _DECLINE_CLAUSE_SPLIT_RE.split(normalized)
+    clauses = [
+        _DECLINE_WS_RE.sub(" ", _DECLINE_EDGE_PUNCT_RE.sub("", c)).strip() for c in raw_clauses
+    ]
+    clauses = [c for c in clauses if c]
+    if not clauses:
+        return False
+
+    has_non_answer = False
+    for clause in clauses:
+        if _is_decline_clause(clause):
+            has_non_answer = True
+        elif _is_filler_clause(clause):
+            continue
+        else:
+            return False
+    return has_non_answer
+
 
 ChunkResolver = Callable[[Sequence[str]], Awaitable[dict[str, Chunk]]]
 ParentChunkResolver = Callable[[Sequence[str]], Awaitable[list[ParentChunk]]]
@@ -379,7 +541,7 @@ async def conduct_turn(
                 step_ms["g1"] = int((time.perf_counter() - t0) * 1000)
             return verdict, reason
 
-    async def _run_retrieval_and_rerank() -> tuple[bool, list[Chunk]]:
+    async def _run_retrieval_and_rerank() -> tuple[bool, float, list[Chunk]]:
         # 1. Embed answer
         query_vector: list[float] | None = None
         with _tracer.start_as_current_span("turn.embed"):
@@ -430,7 +592,7 @@ async def conduct_turn(
 
         if not combined:
             step_ms["rerank"] = 0
-            return False, []
+            return False, 0.0, []
 
         # 3. Single rerank call over (card_chunks U top_20)
         with _tracer.start_as_current_span("turn.rerank"):
@@ -450,9 +612,10 @@ async def conduct_turn(
 
         card_scores = [c.score for c in reranked if c.chunk_id in card_cid_set]
         evidence = [c for c in reranked if c.chunk_id not in card_cid_set][:DEFAULT_EVIDENCE_TOP_N]
-        is_off_topic = bool(card_scores) and max(card_scores) < tau_off
+        best_score = max(card_scores) if card_scores else 0.0
+        reranker_low_score = bool(card_scores) and best_score < tau_off
 
-        if is_off_topic:
+        if reranker_low_score:
             # Fallback (a): question as query, answer as the single text.
             question_query = active_card.question_text.strip()
             if question_query:
@@ -472,8 +635,10 @@ async def conduct_turn(
                             [answer_chunk],
                             top_n=1,
                         )
+                        if qa_reranked:
+                            best_score = max(best_score, max(c.score for c in qa_reranked))
                         if any(c.score >= tau_off for c in qa_reranked):
-                            is_off_topic = False
+                            reranker_low_score = False
                     except ExternalServiceError:
                         raise
                     except Exception as exc:
@@ -483,7 +648,7 @@ async def conduct_turn(
                             (time.perf_counter() - t_extra) * 1000
                         )
 
-        if is_off_topic and active_card.kind in (CardKind.PROBE, CardKind.DIAGNOSE):
+        if reranker_low_score and active_card.kind in (CardKind.PROBE, CardKind.DIAGNOSE):
             # Fallback (b): for a follow-up card, score answer against the main card's context
             # (its nugget texts and their KB chunks) taken from session state.
             main_card_id, main_nugget_texts, main_cids = _main_card_context_from_state(
@@ -522,8 +687,10 @@ async def conduct_turn(
                             main_chunks,
                             top_n=len(main_chunks),
                         )
+                        if main_reranked:
+                            best_score = max(best_score, max(c.score for c in main_reranked))
                         if any(c.score >= tau_off for c in main_reranked):
-                            is_off_topic = False
+                            reranker_low_score = False
                     except ExternalServiceError:
                         raise
                     except Exception as exc:
@@ -533,7 +700,7 @@ async def conduct_turn(
                             (time.perf_counter() - t_extra) * 1000
                         )
 
-        if is_off_topic:
+        if reranker_low_score:
             # Fallback (c): existing sentence-level check.
             synth_chunks = [c for c in card_chunks if c.chunk_id.startswith(_SYNTH_CHUNK_PREFIXES)]
             pieces = _split_answer_sentences(answer_text)
@@ -547,8 +714,10 @@ async def conduct_turn(
                                 synth_chunks,
                                 top_n=len(synth_chunks),
                             )
+                            if piece_reranked:
+                                best_score = max(best_score, max(c.score for c in piece_reranked))
                             if any(c.score >= tau_off for c in piece_reranked):
-                                is_off_topic = False
+                                reranker_low_score = False
                                 break
                     except ExternalServiceError:
                         raise
@@ -559,32 +728,12 @@ async def conduct_turn(
                             (time.perf_counter() - t_extra) * 1000
                         )
 
-        return is_off_topic, evidence
+        if reranker_low_score and is_honest_decline(answer_text):
+            reranker_low_score = False
 
-    is_off_topic, evidence_chunks = await _run_retrieval_and_rerank()
+        return reranker_low_score, best_score, evidence
 
-    if is_off_topic:
-        return await _finish_guard_blocked(
-            trace_id=trace_id,
-            request_id_hash=request_id_hash,
-            session_id=state.session_id,
-            answer_sha256=answer_sha256,
-            state=state,
-            card_picker=card_picker,
-            guard_verdict=TurnGuardVerdict.OFF_TOPIC,
-            guard_message=(
-                "Your answer appears off-topic for the current question. "
-                "Please focus on the technical topic being asked."
-            ),
-            policy_config=policy_config,
-            lead_in_threshold=lead_in_threshold,
-            chunk_resolver=chunk_resolver,
-            trace_repo=trace_repo,
-            turn_start=turn_start,
-            step_ms=step_ms,
-            retrieved_sources=tuple(evidence_chunks),
-            reranker=reranker,
-        )
+    reranker_low_score, best_rerank_score, evidence_chunks = await _run_retrieval_and_rerank()
 
     g1_verdict, g1_reason = await _run_g1()
 
@@ -694,6 +843,51 @@ async def conduct_turn(
 
     grades = parse_l1_grades(payload, active_card.nuggets, answer_text=answer_text)
 
+    # Post-L1 off-topic gate: only consulted when reranker score was low (and not an honest
+    # decline). Block as OFF_TOPIC only when L1 reports `answers_question == False` AND no
+    # nugget was graded covered, partial, or contradicted.
+    if reranker_low_score:
+        answers_question = parse_answers_question(payload)
+        has_substantive_nugget = any(
+            g.label in (NuggetLabel.COVERED, NuggetLabel.PARTIAL, NuggetLabel.CONTRADICTED)
+            for g in grades
+        )
+        block_off_topic = (not answers_question) and (not has_substantive_nugget)
+        logger.info(
+            "Low-score turn off-topic gate: score=%.4f answers_question=%s decision=%s",
+            best_rerank_score,
+            answers_question,
+            "off_topic" if block_off_topic else "grade",
+        )
+        if block_off_topic:
+            return await _finish_guard_blocked(
+                trace_id=trace_id,
+                request_id_hash=request_id_hash,
+                session_id=state.session_id,
+                answer_sha256=answer_sha256,
+                state=state,
+                card_picker=card_picker,
+                guard_verdict=TurnGuardVerdict.OFF_TOPIC,
+                guard_message=(
+                    "Your answer appears off-topic for the current question. "
+                    "Please focus on the technical topic being asked."
+                ),
+                policy_config=policy_config,
+                lead_in_threshold=lead_in_threshold,
+                chunk_resolver=chunk_resolver,
+                trace_repo=trace_repo,
+                turn_start=turn_start,
+                step_ms=step_ms,
+                retrieved_sources=tuple(evidence_chunks),
+                reranker=reranker,
+                cost=llm_cost,
+                model_id=llm_cost.model_id or l1_model_id,
+                prompt_version=prompt_version,
+                retrieval_mode=mode.value,
+                llm_calls=llm_calls,
+                tool_calls=tool_calls,
+            )
+
     # Step 7: Policy transition + lead-in for next card.
     with _tracer.start_as_current_span("turn.policy"):
         t0 = time.perf_counter()
@@ -792,6 +986,12 @@ async def _finish_guard_blocked(
     step_ms: dict[str, int],
     retrieved_sources: tuple[Chunk, ...],
     reranker: Reranker | None = None,
+    cost: TurnCost | None = None,
+    model_id: str = "",
+    prompt_version: str = L1_PROMPT_VERSION,
+    retrieval_mode: str = RetrievalMode.WORKFLOW.value,
+    llm_calls: int = 0,
+    tool_calls: int = 0,
 ) -> ConductTurnResult:
     with _tracer.start_as_current_span("turn.policy"):
         t0 = time.perf_counter()
@@ -830,6 +1030,7 @@ async def _finish_guard_blocked(
         )
         next_sources = await _resolve_card_sources(next_state.current_card, chunk_resolver)
 
+    effective_cost = cost if cost is not None else TurnCost()
     total_ms = int((time.perf_counter() - turn_start) * 1000)
     await _record_trace(
         trace_repo=trace_repo,
@@ -838,15 +1039,22 @@ async def _finish_guard_blocked(
         session_id=session_id,
         answer_sha256=answer_sha256,
         guard_verdict=GuardVerdict.BLOCK,
-        cost=TurnCost(),
+        cost=effective_cost,
         total_ms=total_ms,
-        model_id="",
+        model_id=model_id,
     )
 
     summary = TurnTraceSummaryData(
         trace_id=trace_id,
+        prompt_tokens=effective_cost.prompt_tokens,
+        completion_tokens=effective_cost.completion_tokens,
         latency_ms=total_ms,
+        estimated_cost_usd=effective_cost.estimated_cost_usd,
+        prompt_version=prompt_version,
         step_latencies_ms=step_ms,
+        retrieval_mode=retrieval_mode,
+        llm_calls=llm_calls,
+        tool_calls=tool_calls,
     )
     return ConductTurnResult(
         state=next_state,
