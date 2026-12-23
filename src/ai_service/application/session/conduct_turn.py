@@ -33,6 +33,7 @@ from ai_service.application.session.lead_in import (
 from ai_service.application.session.policy import apply_turn_policy
 from ai_service.domain.errors import ExternalServiceError, ValidationError
 from ai_service.domain.models import (
+    CardKind,
     Chunk,
     GuardVerdict,
     ParentChunk,
@@ -65,7 +66,8 @@ DEFAULT_MIN_ANSWER_TOKENS = 3
 DEFAULT_MAX_ANSWER_TOKENS = 800
 DEFAULT_RETRIEVE_TOP_K = 20
 DEFAULT_EVIDENCE_TOP_N = 3
-DEFAULT_TAU_OFF = 0.35
+# Measured reranker gap: max truly off-topic score 0.016 vs real answers >= 0.059..0.784.
+DEFAULT_TAU_OFF = 0.05
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;:])\s+|\r?\n+")
 _MIN_SENTENCE_CHARS = 20
@@ -177,6 +179,48 @@ def _split_answer_sentences(answer_text: str) -> list[str]:
     raw_pieces = _SENTENCE_SPLIT_RE.split(answer_text.strip())
     pieces = [p.strip() for p in raw_pieces if len(p.strip()) >= _MIN_SENTENCE_CHARS]
     return pieces[:_MAX_SENTENCE_PIECES]
+
+
+def _main_card_context_from_state(
+    state: SessionState,
+    active_card: ActiveCardState,
+) -> tuple[str, list[str], list[str]]:
+    """Extract (main_card_id, nugget_texts, chunk_ids) for a follow-up card from session state."""
+    skill_state = state.skill_states.get(active_card.skill_id)
+    if skill_state is None or not skill_state.evidences:
+        return "", [], []
+
+    main_card_id = ""
+    if active_card.target_nugget_id:
+        for ev in skill_state.evidences:
+            if ev.nugget_id == active_card.target_nugget_id and ev.card_id != active_card.card_id:
+                main_card_id = ev.card_id
+                break
+    if not main_card_id:
+        for ev in reversed(skill_state.evidences):
+            if ev.card_id and ev.card_id != active_card.card_id:
+                main_card_id = ev.card_id
+                break
+
+    if not main_card_id:
+        return "", [], []
+
+    nugget_texts: list[str] = []
+    seen_texts: set[str] = set()
+    chunk_ids: list[str] = []
+    seen_cids: set[str] = set()
+    for ev in skill_state.evidences:
+        if ev.card_id != main_card_id:
+            continue
+        text = ev.nugget_text.strip()
+        if text and text not in seen_texts:
+            seen_texts.add(text)
+            nugget_texts.append(text)
+        for cid in ev.chunk_ids:
+            if cid and cid not in seen_cids:
+                seen_cids.add(cid)
+                chunk_ids.append(cid)
+    return main_card_id, nugget_texts, chunk_ids
 
 
 def _synthesize_card_chunks(card: ActiveCardState, resolved: dict[str, Chunk]) -> list[Chunk]:
@@ -405,15 +449,93 @@ async def conduct_turn(
                 step_ms["rerank"] = int((time.perf_counter() - t0) * 1000)
 
         card_scores = [c.score for c in reranked if c.chunk_id in card_cid_set]
-        evidence = [c for c in reranked if c.chunk_id not in card_cid_set][
-            :DEFAULT_EVIDENCE_TOP_N
-        ]
+        evidence = [c for c in reranked if c.chunk_id not in card_cid_set][:DEFAULT_EVIDENCE_TOP_N]
         is_off_topic = bool(card_scores) and max(card_scores) < tau_off
 
         if is_off_topic:
-            synth_chunks = [
-                c for c in card_chunks if c.chunk_id.startswith(_SYNTH_CHUNK_PREFIXES)
-            ]
+            # Fallback (a): question as query, answer as the single text.
+            question_query = active_card.question_text.strip()
+            if question_query:
+                answer_chunk = Chunk(
+                    chunk_id=f"__answer__:{active_card.card_id}",
+                    document_id=active_card.card_id,
+                    parent_id=None,
+                    index_text=answer_text,
+                    heading_path=active_card.skill_id,
+                    skills=(active_card.skill_id,),
+                )
+                with _tracer.start_as_current_span("turn.rerank_question_answer"):
+                    t_extra = time.perf_counter()
+                    try:
+                        qa_reranked = await reranker.rerank(
+                            question_query,
+                            [answer_chunk],
+                            top_n=1,
+                        )
+                        if any(c.score >= tau_off for c in qa_reranked):
+                            is_off_topic = False
+                    except ExternalServiceError:
+                        raise
+                    except Exception as exc:
+                        raise ExternalServiceError(f"Reranker failed: {exc}") from exc
+                    finally:
+                        step_ms["rerank"] = step_ms.get("rerank", 0) + int(
+                            (time.perf_counter() - t_extra) * 1000
+                        )
+
+        if is_off_topic and active_card.kind in (CardKind.PROBE, CardKind.DIAGNOSE):
+            # Fallback (b): for a follow-up card, score answer against the main card's context
+            # (its nugget texts and their KB chunks) taken from session state.
+            main_card_id, main_nugget_texts, main_cids = _main_card_context_from_state(
+                state, active_card
+            )
+            main_chunks: list[Chunk] = []
+            seen_main_cids: set[str] = set()
+            if main_cids:
+                missing_cids = [cid for cid in main_cids if cid not in resolved_card_chunks]
+                extra_resolved: dict[str, Chunk] = {}
+                if chunk_resolver is not None and missing_cids:
+                    extra_resolved = await chunk_resolver(missing_cids)
+                for cid in main_cids:
+                    resolved_chunk = resolved_card_chunks.get(cid) or extra_resolved.get(cid)
+                    if resolved_chunk is not None and resolved_chunk.chunk_id not in seen_main_cids:
+                        seen_main_cids.add(resolved_chunk.chunk_id)
+                        main_chunks.append(resolved_chunk)
+            if main_nugget_texts:
+                main_synth_cid = f"__main_card__:{main_card_id}"
+                main_chunks.append(
+                    Chunk(
+                        chunk_id=main_synth_cid,
+                        document_id=main_card_id,
+                        parent_id=None,
+                        index_text=" ".join(main_nugget_texts),
+                        heading_path=active_card.skill_id,
+                        skills=(active_card.skill_id,),
+                    )
+                )
+            if main_chunks:
+                with _tracer.start_as_current_span("turn.rerank_main_card"):
+                    t_extra = time.perf_counter()
+                    try:
+                        main_reranked = await reranker.rerank(
+                            answer_text,
+                            main_chunks,
+                            top_n=len(main_chunks),
+                        )
+                        if any(c.score >= tau_off for c in main_reranked):
+                            is_off_topic = False
+                    except ExternalServiceError:
+                        raise
+                    except Exception as exc:
+                        raise ExternalServiceError(f"Reranker failed: {exc}") from exc
+                    finally:
+                        step_ms["rerank"] = step_ms.get("rerank", 0) + int(
+                            (time.perf_counter() - t_extra) * 1000
+                        )
+
+        if is_off_topic:
+            # Fallback (c): existing sentence-level check.
+            synth_chunks = [c for c in card_chunks if c.chunk_id.startswith(_SYNTH_CHUNK_PREFIXES)]
             pieces = _split_answer_sentences(answer_text)
             if synth_chunks and len(pieces) >= 2:
                 with _tracer.start_as_current_span("turn.rerank_sentences"):
