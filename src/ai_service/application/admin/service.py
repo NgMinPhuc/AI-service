@@ -297,7 +297,10 @@ class AdminService:
         )
 
     def _resolve_document_skills(self, doc: DocumentPayload) -> tuple[str, ...]:
-        """Resolve canonical skill IDs from hint_skill_ids + alias matching on title/content."""
+        """Use the skills the admin named; guess from the title and opening text only without them.
+
+        Guessing on top of a hint tags a MySQL page with every tool it happens to mention.
+        """
         resolved: list[str] = []
         seen: set[str] = set()
 
@@ -306,6 +309,8 @@ class AdminService:
             if canonical and canonical not in seen:
                 seen.add(canonical)
                 resolved.append(canonical)
+        if resolved:
+            return tuple(resolved)
 
         # Match aliases/canonical IDs in title and first 2000 chars of content
         sample = f"{doc.title} {doc.content_markdown[:2000]}"

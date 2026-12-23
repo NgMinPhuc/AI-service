@@ -184,6 +184,27 @@ async def test_ingest_documents_happy_path_and_overwrite() -> None:
     assert items3[0].metadata["outcome"] == "ingested"
 
 
+async def test_named_skills_are_not_mixed_with_guessed_ones() -> None:
+    kb_repo = FakeKbRepository()
+    service = AdminService(
+        kb_repo=kb_repo,
+        card_bank=FakeCardBank(),
+        job_repo=FakeJobRepository(),
+        embedder=FakeEmbedder(dimension=8),
+        chunker=MarkdownDocumentChunker(),
+        skill_mapper=SkillMapper({"mysql", "postgresql"}),
+    )
+    body = "# Indexes\n\nUnlike postgresql, InnoDB stores rows in the primary key."
+    await service.ingest_documents(
+        [
+            DocumentPayload("hinted", "Indexes", body, license="MIT", hint_skill_ids=("mysql",)),
+            DocumentPayload("plain", "Indexes", body, license="MIT"),
+        ]
+    )
+    found = {c.document_id: c.skills for c in kb_repo._chunks.values()}
+    assert found == {"hinted": ("mysql",), "plain": ("postgresql",)}
+
+
 async def test_ingest_documents_enforces_limits() -> None:
     service = AdminService(
         kb_repo=FakeKbRepository(),
