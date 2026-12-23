@@ -7,6 +7,7 @@ import inspect
 import logging
 import re
 import time
+import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -73,6 +74,161 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;:])\s+|\r?\n+")
 _MIN_SENTENCE_CHARS = 20
 _MAX_SENTENCE_PIECES = 8
 _SYNTH_CHUNK_PREFIXES = ("__card__:", "__card_q__:")
+
+_APOSTROPHE_TRANSLATION = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201a": "'",
+        "\u201b": "'",
+        "\u2032": "'",
+        "\u00b4": "'",
+    }
+)
+_DECLINE_CLAUSE_SPLIT_RE = re.compile(
+    r"[,.;:!?\r\n]+|\b(?:and|but|because|since|therefore|nen|nhung)\b"
+    r"|\bso\s+(?=(?:i|we|em|toi|minh|khong|ko|k)\b)"
+)
+_DECLINE_EDGE_PUNCT_RE = re.compile(r"^[\s\"'()\[\]\-–—]+|[\s\"'()\[\]\-–—]+$")
+_DECLINE_WS_RE = re.compile(r"\s+")
+
+_EN_FILLER_RE = re.compile(
+    r"^(?:sorry|i'?m\s+sorry|i\s+am\s+sorry|my\s+apologies|apologies|"
+    r"thank\s+you|thanks|honestly|frankly|actually|unfortunately|"
+    r"to\s+be\s+honest|tbh|well|hmm+|um+|uh+)$"
+)
+_VI_FILLER_RE = re.compile(
+    r"^(?:xin\s+loi|(?:em|toi|minh)\s+xin\s+loi|cam\s+on|(?:em|toi|minh)\s+cam\s+on|"
+    r"da|vang|a|that\s+su|thuc\s+su|thu\s+that|noi\s+that|rat\s+tiec|"
+    r"(?:em|toi|minh)\s+rat\s+tiec)$"
+)
+
+_EN_PREFIX = r"(?:(?:honestly|frankly|actually|unfortunately|sorry|well|tbh|to\s+be\s+honest)\s+)*"
+_EN_OBJ = (
+    r"(?:\s+(?:about|with|on|in|for|to|of))?"
+    r"(?:\s+(?:this|that|it|these|those|this\s+topic|that\s+topic|this\s+question|"
+    r"that\s+question|this\s+area|this\s+part|this\s+concept|this\s+technology|"
+    r"this\s+tool|this\s+framework|this\s+one|the\s+answer|anything|much|at\s+all|"
+    r"yet|before|previously|in\s+detail|in\s+depth|very\s+well|well|either|enough|"
+    r"to\s+(?:this|that|the)(?:\s+question|\s+one)?|right\s+now|off\s+the\s+top\s+of\s+my\s+head|honestly|really))*"
+)
+_EN_NON_ANSWER_PATTERNS = (
+    re.compile(
+        rf"^{_EN_PREFIX}(?:(?:i|we)\s+)?(?:(?:really|honestly)\s+)?"
+        rf"(?:do\s+not|don't|dont)\s+(?:really\s+)?"
+        rf"(?:know|remember|recall|understand|"
+        rf"have\s+(?:an?\s+answer|any\s+idea|much\s+idea|a\s+clue|(?:any\s+)?experience))"
+        rf"{_EN_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_EN_PREFIX}(?:(?:i(?:'m|\s+am)|we(?:'re|\s+are))\s+)?"
+        rf"(?:not\s+(?:really\s+|very\s+|too\s+|so\s+|entirely\s+|quite\s+)?"
+        rf"(?:sure|certain|familiar|confident|clear)|unsure|unfamiliar|clueless|"
+        rf"drawing\s+a\s+blank){_EN_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_EN_PREFIX}(?:(?:i|we)\s+have\s+)?(?:no\s+idea|no\s+clue|not\s+a\s+clue|idk|"
+        rf"(?:no|little|zero|not\s+much)\s+(?:hands[- ]on\s+)?"
+        rf"(?:experience|exposure|knowledge|background|answer)){_EN_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_EN_PREFIX}(?:(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+)?"
+        rf"(?:never|not|haven't|have\s+not)\s+(?:really\s+)?"
+        rf"(?:used|worked(?:\s+with|\s+on)?|done|tried|seen|heard(?:\s+of|\s+about)?|"
+        rf"dealt(?:\s+with)?|touched|implemented|built|configured|encountered|"
+        rf"studied|learned){_EN_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_EN_PREFIX}(?:(?:i|we)\s+)?"
+        rf"(?:can't|cannot|can\s+not|couldn't|could\s+not|(?:am|are)\s+unable\s+to|unable\s+to)\s+"
+        rf"(?:really\s+)?(?:answer|explain|recall|remember|say|tell|help){_EN_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_EN_PREFIX}(?:(?:i(?:'ll|\s+will|'d|\s+would)?|we(?:'ll|\s+will|'d|\s+would)?)\s+"
+        rf"(?:like\s+to\s+)?)?(?:skip|pass(?:\s+on)?){_EN_OBJ}$"
+    ),
+)
+
+_VI_PREFIX = (
+    r"(?:(?:da|vang|a|that\s+su|thuc\s+su|xin\s+loi|hien\s+tai|thu\s+that|noi\s+that|"
+    r"chac\s+la)\s+)*"
+    r"(?:(?:em|toi|minh|ban\s+than\s+(?:em|toi|minh))\s+)?"
+    r"(?:(?:cung|van|hien\s+tai|that\s+su|thuc\s+su)\s+)*"
+)
+_VI_OBJ = (
+    r"(?:\s+(?:ve|voi|den|toi|cho))?"
+    r"(?:\s+(?:cai\s+nay|dieu\s+nay|van\s+de\s+nay|phan\s+nay|cau\s+nay|cau\s+hoi\s+nay|"
+    r"chu\s+de\s+nay|kien\s+thuc\s+nay|cong\s+nghe\s+nay|mang\s+nay|noi\s+dung\s+nay|"
+    r"no|nay|do|day|gi|nhieu|ro|lam|qua|bao\s+gio|truoc\s+day|lan\s+nao|het|ca|dau|"
+    r"a|nha|nhe|luon))*"
+)
+_VI_NON_ANSWER_PATTERNS = (
+    re.compile(
+        rf"^{_VI_PREFIX}(?:khong|ko|k|chua)\s+"
+        rf"(?:biet|ro|chac|chac\s+chan|nho|hieu|nam\s+ro|nam\s+duoc|"
+        rf"co\s+kinh\s+nghiem|co\s+kien\s+thuc|co\s+cau\s+tra\s+loi){_VI_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_VI_PREFIX}(?:khong|ko|k)\s+"
+        rf"(?:tra\s+loi|giai\s+thich|nho|biet)\s+(?:duoc|noi){_VI_OBJ}$"
+    ),
+    re.compile(
+        rf"^{_VI_PREFIX}(?:chua|khong|ko|k)\s+(?:tung\s+)?"
+        rf"(?:lam|dung|su\s+dung|tiep\s+xuc|dung\s+den|dung\s+toi|cham\s+toi|"
+        rf"hoc|tim\s+hieu|trien\s+khai|gap|trai\s+qua|lam\s+viec){_VI_OBJ}$"
+    ),
+    re.compile(rf"^{_VI_PREFIX}(?:cho\s+(?:em|toi|minh)\s+)?(?:bo\s+qua|pass|skip){_VI_OBJ}$"),
+)
+
+
+def _normalize_for_decline_check(text: str) -> str:
+    """Lowercase, normalize apostrophes, and strip diacritics (including Vietnamese đ)."""
+    normalized = unicodedata.normalize("NFKC", text).translate(_APOSTROPHE_TRANSLATION)
+    normalized = normalized.replace("đ", "d").replace("Đ", "d").casefold()
+    decomposed = unicodedata.normalize("NFD", normalized)
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return _DECLINE_WS_RE.sub(" ", stripped).strip()
+
+
+def _is_decline_clause(clause: str) -> bool:
+    return any(p.match(clause) for p in _EN_NON_ANSWER_PATTERNS) or any(
+        p.match(clause) for p in _VI_NON_ANSWER_PATTERNS
+    )
+
+
+def _is_filler_clause(clause: str) -> bool:
+    return bool(_EN_FILLER_RE.match(clause) or _VI_FILLER_RE.match(clause))
+
+
+def is_honest_decline(answer_text: str) -> bool:
+    """Return True if the entire answer is only a statement of not knowing/not having done it.
+
+    Conservative: every non-empty sentence or clause must be either a non-answer
+    (English or Vietnamese, with or without diacritics) or a short filler such as
+    'sorry', and at least one clause must be a non-answer.
+    """
+    normalized = _normalize_for_decline_check(answer_text)
+    if not normalized:
+        return False
+
+    raw_clauses = _DECLINE_CLAUSE_SPLIT_RE.split(normalized)
+    clauses = [
+        _DECLINE_WS_RE.sub(" ", _DECLINE_EDGE_PUNCT_RE.sub("", c)).strip() for c in raw_clauses
+    ]
+    clauses = [c for c in clauses if c]
+    if not clauses:
+        return False
+
+    has_non_answer = False
+    for clause in clauses:
+        if _is_decline_clause(clause):
+            has_non_answer = True
+        elif _is_filler_clause(clause):
+            continue
+        else:
+            return False
+    return has_non_answer
+
 
 ChunkResolver = Callable[[Sequence[str]], Awaitable[dict[str, Chunk]]]
 ParentChunkResolver = Callable[[Sequence[str]], Awaitable[list[ParentChunk]]]
@@ -558,6 +714,9 @@ async def conduct_turn(
                         step_ms["rerank"] = step_ms.get("rerank", 0) + int(
                             (time.perf_counter() - t_extra) * 1000
                         )
+
+        if is_off_topic and is_honest_decline(answer_text):
+            is_off_topic = False
 
         return is_off_topic, evidence
 

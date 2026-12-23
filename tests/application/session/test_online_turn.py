@@ -12,9 +12,11 @@ from ai_service.application.session.conduct_turn import (
     TurnGuardVerdict,
     check_code_guard,
     conduct_turn,
+    is_honest_decline,
 )
 from ai_service.application.session.grade_context import (
     L1_PROMPT_VERSION,
+    MAX_QUOTE_CHARS,
     build_l1_grade_context,
     parse_l1_grades,
 )
@@ -1307,3 +1309,163 @@ async def _resolve_from_map(
     ids: Any,
 ) -> dict[str, Chunk]:
     return {cid: chunks[cid] for cid in ids if cid in chunks}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I don't know.",
+        "I don\u2019t know.",
+        "I DO NOT KNOW",
+        "I do not know the answer to this question.",
+        "Tôi không biết.",
+        "Toi khong biet.",
+        "I'm not sure, I have never used that.",
+        "I\u2019m not sure, I\u2019ve never worked with this before.",
+        "Em chưa làm phần này bao giờ nên không trả lời được.",
+        "Em chua lam phan nay bao gio nen khong tra loi duoc.",
+        "No idea, sorry.",
+        "Sorry, I have no experience with this topic.",
+        "Honestly, I can't recall the answer right now.",
+        "Xin lỗi, mình không rõ về vấn đề này.",
+        "Dạ em chưa từng dùng cái này bao giờ ạ.",
+        "I'll skip this question, thank you.",
+    ],
+)
+def test_is_honest_decline_positive(text: str) -> None:
+    assert is_honest_decline(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "   ",
+        "Sorry, thank you.",
+        "Xin lỗi, cảm ơn.",
+        "I don't know, but my favourite pasta recipe is carbonara with eggs.",
+        "I'm not sure, let's talk about the weather instead.",
+        "Not sure about that, anyway here is a poem about cats.",
+        "Tôi không biết nấu phở nhưng tôi thích ăn bún chả.",
+        "Em không biết, hôm nay trời đẹp quá.",
+        "I baked sourdough bread this morning with rosemary.",
+    ],
+)
+def test_is_honest_decline_negative(text: str) -> None:
+    assert is_honest_decline(text) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "decline_answer",
+    [
+        "I don't know.",
+        "Em chưa làm phần này bao giờ nên không trả lời được.",
+    ],
+)
+async def test_r9_honest_decline_with_zero_rerank_score_is_graded_on_first_turn(
+    decline_answer: str,
+) -> None:
+    """R9 Bug 1: honest decline with rerank score 0 is graded and counts as one turn."""
+    card = _sample_card("card-r9-decline")
+    chunks = _sample_chunks()
+    picker = InMemoryCardBank([card])
+    llm = _StubLLMClient(label="missing")
+    reranker = _SpyReranker(fixed_card_score=0.0)
+
+    svc = SessionApplicationService(
+        card_picker=picker,
+        embedder=_SpyEmbedder(),
+        retriever=FakeRetriever(list(chunks.values())),
+        reranker=reranker,
+        llm_client=llm,
+        guard_client=FakeGuardClient(),
+    )
+    init_res = await svc.init_session(session_id="s-r9-decline", profile=_sample_profile())
+    res = await svc.conduct_turn(
+        request_id="req-r9-decline",
+        state=init_res.state,
+        answer_text=decline_answer,
+    )
+    assert res.guard_verdict == TurnGuardVerdict.PASS
+    assert res.action != PolicyAction.REPEAT
+    assert llm.calls == 1
+    assert len(res.turn_evidences) == len(card.nuggets)
+    assert all(ev.label == NuggetLabel.MISSING for ev in res.turn_evidences)
+
+
+@pytest.mark.asyncio
+async def test_r9_mixed_off_topic_with_decline_phrase_still_blocked() -> None:
+    """R9 Bug 1: off-topic answer containing a decline phrase is still blocked."""
+    card = _sample_card("card-r9-mixed")
+    chunks = _sample_chunks()
+    picker = InMemoryCardBank([card])
+    llm = _StubLLMClient(label="missing")
+    reranker = _SpyReranker(fixed_card_score=0.0)
+
+    svc = SessionApplicationService(
+        card_picker=picker,
+        embedder=_SpyEmbedder(),
+        retriever=FakeRetriever(list(chunks.values())),
+        reranker=reranker,
+        llm_client=llm,
+        guard_client=FakeGuardClient(),
+    )
+    init_res = await svc.init_session(session_id="s-r9-mixed", profile=_sample_profile())
+    res = await svc.conduct_turn(
+        request_id="req-r9-mixed",
+        state=init_res.state,
+        answer_text="I don't know, but my favourite pasta recipe is carbonara with eggs.",
+    )
+    assert res.guard_verdict == TurnGuardVerdict.OFF_TOPIC
+    assert res.action == PolicyAction.REPEAT
+    assert llm.calls == 0
+
+
+def test_r9_parse_l1_grades_truncates_quote_at_word_boundary() -> None:
+    """R9 Bug 2: long verified quotes cut at the last word boundary, verbatim, no ellipsis."""
+    nuggets = (
+        CardNuggetSnapshot(
+            nugget_id="n-1",
+            text="Explain style choices.",
+            importance=NuggetImportance.CORE,
+        ),
+    )
+
+    # Case 1: word crosses MAX_QUOTE_CHARS -> cut before that word.
+    prefix = "word " * 47  # 235 chars
+    answer = prefix + "unusual style choice in production"
+    assert len(answer) > MAX_QUOTE_CHARS
+    grades = parse_l1_grades(
+        {"nugget_grades": [{"nugget_id": "n-1", "label": "covered", "quote": answer}]},
+        nuggets,
+        answer_text=answer,
+    )
+    quote = grades[0].quote
+    assert len(quote) <= MAX_QUOTE_CHARS
+    assert quote == prefix.rstrip()
+    assert not quote.endswith("...")
+    assert not quote.endswith("\u2026")
+    assert quote in answer
+
+    # Case 2: exact word boundary at MAX_QUOTE_CHARS -> keep the full word.
+    exact_prefix = "a" * (MAX_QUOTE_CHARS - 5) + " word"
+    assert len(exact_prefix) == MAX_QUOTE_CHARS
+    exact_answer = exact_prefix + " trailing"
+    grades_exact = parse_l1_grades(
+        {"nugget_grades": [{"nugget_id": "n-1", "label": "covered", "quote": exact_answer}]},
+        nuggets,
+        answer_text=exact_answer,
+    )
+    assert grades_exact[0].quote == exact_prefix
+    assert grades_exact[0].quote in exact_answer
+
+    # Case 3: no whitespace within MAX_QUOTE_CHARS -> hard cut.
+    solid = "x" * (MAX_QUOTE_CHARS + 20)
+    grades_solid = parse_l1_grades(
+        {"nugget_grades": [{"nugget_id": "n-1", "label": "covered", "quote": solid}]},
+        nuggets,
+        answer_text=solid,
+    )
+    assert grades_solid[0].quote == solid[:MAX_QUOTE_CHARS]
+    assert grades_solid[0].quote in solid

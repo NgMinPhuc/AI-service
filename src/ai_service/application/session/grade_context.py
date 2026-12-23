@@ -183,6 +183,27 @@ def build_l1_grade_context(
     )
 
 
+def _truncate_quote(raw_quote: str, max_chars: int = MAX_QUOTE_CHARS) -> str:
+    """Truncate a verified quote to at most `max_chars` at the last word boundary.
+
+    Returns a verbatim prefix of `raw_quote` (no ellipsis). Falls back to a hard
+    cut at `max_chars` only when there is no whitespace within the limit.
+    """
+    if len(raw_quote) <= max_chars:
+        return raw_quote
+    if raw_quote[max_chars].isspace():
+        return raw_quote[:max_chars].rstrip()
+    prefix = raw_quote[:max_chars]
+    last_ws = -1
+    for i in range(len(prefix) - 1, -1, -1):
+        if prefix[i].isspace():
+            last_ws = i
+            break
+    if last_ws > 0:
+        return prefix[:last_ws].rstrip()
+    return prefix.rstrip()
+
+
 def parse_l1_grades(
     payload: dict[str, Any],
     nuggets: Sequence[CardNuggetSnapshot],
@@ -219,7 +240,7 @@ def parse_l1_grades(
             label, raw_quote = by_id[nugget.nugget_id]
             if raw_quote:
                 if _is_quote_in_answer(raw_quote, answer_text):
-                    quote = raw_quote[:MAX_QUOTE_CHARS].rstrip()
+                    quote = _truncate_quote(raw_quote, MAX_QUOTE_CHARS)
                 else:
                     quote = ""
                     dropped_quotes += 1
