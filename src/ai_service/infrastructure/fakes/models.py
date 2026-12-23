@@ -148,6 +148,7 @@ class FakeLLMClient:
         chosen_label = labels[int(digest[:2], 16) % len(labels)]
         payload: dict[str, Any] = {
             "hash": digest[:12],
+            "answers_question": True,
             "label": chosen_label.value,
             "nugget_grades": [
                 {"nugget_id": "n-1", "label": chosen_label.value, "quote": ""},

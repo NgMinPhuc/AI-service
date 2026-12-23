@@ -115,17 +115,22 @@ class _SpyReranker(FakeReranker):
         return await super().rerank(query, chunks, top_n=top_n)
 
 
+_UNSET = object()
+
+
 class _StubLLMClient:
     def __init__(
         self,
         *,
         label: str = "covered",
+        answers_question: Any = True,
         fail: bool = False,
     ) -> None:
         self.calls = 0
         self.last_system_prompt = ""
         self.last_user_prompt = ""
         self._label = label
+        self._answers_question = answers_question
         self._fail = fail
 
     async def generate_json(
@@ -141,12 +146,15 @@ class _StubLLMClient:
         self.last_user_prompt = user_prompt
         if self._fail:
             raise ExternalServiceError("bedrock unavailable")
+        payload: dict[str, Any] = {
+            "nugget_grades": [
+                {"nugget_id": "n-1", "label": self._label, "quote": "candidate quote"},
+            ]
+        }
+        if self._answers_question is not _UNSET:
+            payload["answers_question"] = self._answers_question
         return (
-            {
-                "nugget_grades": [
-                    {"nugget_id": "n-1", "label": self._label, "quote": "candidate quote"},
-                ]
-            },
+            payload,
             TurnCost(
                 prompt_tokens=120,
                 completion_tokens=40,
@@ -434,7 +442,7 @@ async def test_single_rerank_off_topic_and_evidence_split() -> None:
     picker = InMemoryCardBank([card])
     embedder = _SpyEmbedder()
     reranker = _SpyReranker(fixed_card_score=0.10)  # < tau_off (0.35)
-    llm = _StubLLMClient()
+    llm = _StubLLMClient(label="missing", answers_question=False)
 
     async def resolve_chunks(cids: Any) -> dict[str, Chunk]:
         return {cid: chunks[cid] for cid in cids if cid in chunks}
@@ -459,7 +467,9 @@ async def test_single_rerank_off_topic_and_evidence_split() -> None:
     assert turn_res.action == PolicyAction.REPEAT
     assert embedder.calls == 1
     assert reranker.calls == 2  # initial + question-as-query fallback
-    assert llm.calls == 0
+    assert llm.calls == 1
+    assert turn_res.trace.llm_calls == 1
+    assert turn_res.trace.prompt_tokens > 0
     assert "c-card-1" in reranker.all_chunk_ids[0]
     assert "__card__:card-1" in reranker.all_chunk_ids[0]
     assert all(
@@ -505,9 +515,10 @@ async def test_off_topic_uses_synthesized_card_chunk_and_excludes_it_from_eviden
     assert all(not c.chunk_id.startswith("__card__:") for c in turn_res.next_question_sources)
     assert "__card__:card-a8" not in llm.last_user_prompt
 
-    # All card-side scores low (both KB chunk and synthesized chunk < tau_off) => off_topic.
+    # All card-side scores low (both KB chunk and synthesized chunk < tau_off) + L1 says
+    # answers_question=False with no substantive nugget => off_topic.
     reranker_low = _SpyReranker(fixed_card_score=0.01, fixed_synth_score=0.01)
-    llm_low = _StubLLMClient(label="covered")
+    llm_low = _StubLLMClient(label="missing", answers_question=False)
     svc_low = SessionApplicationService(
         card_picker=InMemoryCardBank([card]),
         embedder=_SpyEmbedder(),
@@ -527,7 +538,7 @@ async def test_off_topic_uses_synthesized_card_chunk_and_excludes_it_from_eviden
     assert off_res.guard_verdict == TurnGuardVerdict.OFF_TOPIC
     assert off_res.action == PolicyAction.REPEAT
     assert reranker_low.calls == 2  # initial + question-as-query fallback
-    assert llm_low.calls == 0
+    assert llm_low.calls == 1
     assert all(not c.chunk_id.startswith("__card__:") for c in off_res.retrieved_sources)
 
 
@@ -758,11 +769,11 @@ async def test_passing_turn_calls_exactly_one_claude_and_one_jev() -> None:
 
 @pytest.mark.asyncio
 async def test_off_topic_blocks_before_g1_guard() -> None:
-    """Off-topic answers (rerank < tau_off) must short-circuit before calling G1 (Jev) or L1."""
+    """Low rerank score no longer short-circuits before G1/L1; L1 confirms off-topic."""
     card = _sample_card("card-off-before-g1")
     chunks = _sample_chunks()
     picker = InMemoryCardBank([card])
-    llm = _StubLLMClient(label="covered")
+    llm = _StubLLMClient(label="missing", answers_question=False)
     guard = _SpyGuardClient()
 
     async def resolve_chunks(cids: Any) -> dict[str, Chunk]:
@@ -786,8 +797,9 @@ async def test_off_topic_blocks_before_g1_guard() -> None:
     )
     assert res.guard_verdict == TurnGuardVerdict.OFF_TOPIC
     assert res.action == PolicyAction.REPEAT
-    assert guard.calls == 0
-    assert llm.calls == 0
+    assert guard.calls == 1
+    assert llm.calls == 1
+    assert res.trace.llm_calls == 1
 
 
 @pytest.mark.asyncio
@@ -962,7 +974,7 @@ async def test_a8_all_sentences_irrelevant_is_off_topic() -> None:
     card = _sample_card("card-a8-off")
     chunks = _sample_chunks()
     picker = InMemoryCardBank([card])
-    llm = _StubLLMClient(label="covered")
+    llm = _StubLLMClient(label="missing", answers_question=False)
     guard = _SpyGuardClient()
     reranker = _QueryAwareReranker(lambda _q, _c: 0.05)
 
@@ -986,8 +998,8 @@ async def test_a8_all_sentences_irrelevant_is_off_topic() -> None:
     )
     assert res.guard_verdict == TurnGuardVerdict.OFF_TOPIC
     assert res.action == PolicyAction.REPEAT
-    assert guard.calls == 0
-    assert llm.calls == 0
+    assert guard.calls == 1
+    assert llm.calls == 1
     assert len(reranker.calls) == 4  # 1 full + 1 question-as-query + 2 sentences
 
 
@@ -1245,7 +1257,7 @@ async def test_j1_off_topic_low_on_all_fallbacks_blocked_and_second_marks_missin
     card = _sample_card("card-j1-block")
     chunks = _sample_chunks()
     picker = InMemoryCardBank([card])
-    llm = _StubLLMClient(label="covered")
+    llm = _StubLLMClient(label="missing", answers_question=False)
     reranker = _SpyReranker(fixed_card_score=0.01)  # < DEFAULT_TAU_OFF (0.05)
 
     svc = SessionApplicationService(
@@ -1264,7 +1276,7 @@ async def test_j1_off_topic_low_on_all_fallbacks_blocked_and_second_marks_missin
     )
     assert r1.guard_verdict == TurnGuardVerdict.OFF_TOPIC
     assert r1.action == PolicyAction.REPEAT
-    assert llm.calls == 0
+    assert llm.calls == 1
 
     r2 = await svc.conduct_turn(
         request_id="req-j1-block-2",
@@ -1273,6 +1285,7 @@ async def test_j1_off_topic_low_on_all_fallbacks_blocked_and_second_marks_missin
     )
     assert r2.guard_verdict == TurnGuardVerdict.OFF_TOPIC
     assert r2.action != PolicyAction.REPEAT
+    assert llm.calls == 2
     assert all(ev.label == NuggetLabel.MISSING for ev in r2.turn_evidences)
     assert len(r2.turn_evidences) == len(card.nuggets)
 
@@ -1400,7 +1413,7 @@ async def test_r9_mixed_off_topic_with_decline_phrase_still_blocked() -> None:
     card = _sample_card("card-r9-mixed")
     chunks = _sample_chunks()
     picker = InMemoryCardBank([card])
-    llm = _StubLLMClient(label="missing")
+    llm = _StubLLMClient(label="missing", answers_question=False)
     reranker = _SpyReranker(fixed_card_score=0.0)
 
     svc = SessionApplicationService(
@@ -1419,7 +1432,7 @@ async def test_r9_mixed_off_topic_with_decline_phrase_still_blocked() -> None:
     )
     assert res.guard_verdict == TurnGuardVerdict.OFF_TOPIC
     assert res.action == PolicyAction.REPEAT
-    assert llm.calls == 0
+    assert llm.calls == 1
 
 
 def test_r9_parse_l1_grades_truncates_quote_at_word_boundary() -> None:
@@ -1469,3 +1482,213 @@ def test_r9_parse_l1_grades_truncates_quote_at_word_boundary() -> None:
     )
     assert grades_solid[0].quote == solid[:MAX_QUOTE_CHARS]
     assert grades_solid[0].quote in solid
+
+
+# ---------------------------------------------------------------------------
+# Round 9: Post-L1 off-topic gate (low reranker score + answers_question)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_r9_low_score_answers_question_true_graded_first_send(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Low rerank score + answers_question=True -> graded and counted at first send; logged."""
+    card = _sample_card("card-r9-low-true")
+    chunks = _sample_chunks()
+    picker = InMemoryCardBank([card])
+    llm = _StubLLMClient(label="covered", answers_question=True)
+    reranker = _SpyReranker(fixed_card_score=0.0)
+    svc = SessionApplicationService(
+        card_picker=picker,
+        embedder=_SpyEmbedder(),
+        retriever=FakeRetriever(list(chunks.values())),
+        reranker=reranker,
+        llm_client=llm,
+        guard_client=FakeGuardClient(),
+    )
+    init_res = await svc.init_session(session_id="s-r9-low-true", profile=_sample_profile())
+    secret_answer = "GIL chi cho phep mot thread chay bytecode tai mot thoi diem."
+    with caplog.at_level("INFO", logger="ai_service.application.session.conduct_turn"):
+        res = await svc.conduct_turn(
+            request_id="req-r9-low-true",
+            state=init_res.state,
+            answer_text=secret_answer,
+        )
+    assert res.guard_verdict == TurnGuardVerdict.PASS
+    assert res.action != PolicyAction.REPEAT
+    assert llm.calls == 1
+    assert len(res.turn_evidences) == 1
+    assert res.turn_evidences[0].label == NuggetLabel.COVERED
+    gate_logs = [r.message for r in caplog.records if "off-topic gate" in r.message]
+    assert len(gate_logs) == 1
+    assert "score=0.0000" in gate_logs[0]
+    assert "answers_question=True" in gate_logs[0]
+    assert "decision=grade" in gate_logs[0]
+    assert secret_answer not in gate_logs[0]
+
+
+@pytest.mark.asyncio
+async def test_r9_low_score_answers_question_false_repeat_then_count_and_state_unchanged() -> None:
+    """Low score + answers_question=False -> REPEAT (state unchanged, cost recorded), then count."""
+    card = _sample_card("card-r9-low-false")
+    chunks = _sample_chunks()
+    picker = InMemoryCardBank([card])
+    llm = _StubLLMClient(label="missing", answers_question=False)
+    reranker = _SpyReranker(fixed_card_score=0.0)
+    trace_repo = FakeTraceRepository()
+    svc = SessionApplicationService(
+        card_picker=picker,
+        embedder=_SpyEmbedder(),
+        retriever=FakeRetriever(list(chunks.values())),
+        reranker=reranker,
+        llm_client=llm,
+        guard_client=FakeGuardClient(),
+        trace_repo=trace_repo,
+    )
+    init_res = await svc.init_session(session_id="s-r9-low-false", profile=_sample_profile())
+    before_skill = init_res.state.skill_states[card.skill_ids[0]]
+
+    r1 = await svc.conduct_turn(
+        request_id="req-r9-low-false-1",
+        state=init_res.state,
+        answer_text="I love cooking pasta on weekends with fresh basil.",
+    )
+    assert r1.guard_verdict == TurnGuardVerdict.OFF_TOPIC
+    assert r1.action == PolicyAction.REPEAT
+    assert r1.turn_evidences == ()
+    assert llm.calls == 1
+    # State is unchanged by discarded grades (no score, no evidence stored).
+    after_skill = r1.state.skill_states[card.skill_ids[0]]
+    assert after_skill == before_skill
+    assert r1.state.current_card is not None
+    assert init_res.state.current_card is not None
+    assert r1.state.current_card.card_id == init_res.state.current_card.card_id
+    # Token/cost accounting and trace record the L1 call.
+    assert r1.trace.llm_calls == 1
+    assert r1.trace.prompt_tokens > 0
+    assert r1.trace.completion_tokens > 0
+    assert len(trace_repo.traces) == 1
+    assert trace_repo.traces[0].prompt_tokens == r1.trace.prompt_tokens
+    assert trace_repo.traces[0].model_id != ""
+
+    r2 = await svc.conduct_turn(
+        request_id="req-r9-low-false-2",
+        state=r1.state,
+        answer_text="Still talking about pasta recipes and olive oil.",
+    )
+    assert r2.guard_verdict == TurnGuardVerdict.OFF_TOPIC
+    assert r2.action != PolicyAction.REPEAT
+    assert llm.calls == 2
+    assert len(r2.turn_evidences) == len(card.nuggets)
+    assert all(ev.label == NuggetLabel.MISSING for ev in r2.turn_evidences)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["covered", "partial", "contradicted"])
+async def test_r9_low_score_answers_question_false_but_substantive_nugget_graded(
+    label: str,
+) -> None:
+    """Low score + answers_question=False + covered/partial/contradicted nugget -> graded."""
+    card = _sample_card(f"card-r9-nugget-{label}")
+    chunks = _sample_chunks()
+    picker = InMemoryCardBank([card])
+    llm = _StubLLMClient(label=label, answers_question=False)
+    reranker = _SpyReranker(fixed_card_score=0.0)
+    svc = SessionApplicationService(
+        card_picker=picker,
+        embedder=_SpyEmbedder(),
+        retriever=FakeRetriever(list(chunks.values())),
+        reranker=reranker,
+        llm_client=llm,
+        guard_client=FakeGuardClient(),
+    )
+    init_res = await svc.init_session(session_id=f"s-r9-{label}", profile=_sample_profile())
+    res = await svc.conduct_turn(
+        request_id=f"req-r9-{label}",
+        state=init_res.state,
+        answer_text="Mot cau tra loi ngan bang tieng Viet co lien quan.",
+    )
+    assert res.guard_verdict == TurnGuardVerdict.PASS
+    assert llm.calls == 1
+    assert len(res.turn_evidences) == 1
+    assert res.turn_evidences[0].label == NuggetLabel(label)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_value", [_UNSET, None, "false", 0])
+async def test_r9_low_score_missing_or_malformed_boolean_graded(bad_value: Any) -> None:
+    """Low score + missing or malformed answers_question -> treated as True -> graded."""
+    card = _sample_card("card-r9-malformed")
+    chunks = _sample_chunks()
+    picker = InMemoryCardBank([card])
+    llm = _StubLLMClient(label="missing", answers_question=bad_value)
+    reranker = _SpyReranker(fixed_card_score=0.0)
+    svc = SessionApplicationService(
+        card_picker=picker,
+        embedder=_SpyEmbedder(),
+        retriever=FakeRetriever(list(chunks.values())),
+        reranker=reranker,
+        llm_client=llm,
+        guard_client=FakeGuardClient(),
+    )
+    init_res = await svc.init_session(session_id="s-r9-malformed", profile=_sample_profile())
+    res = await svc.conduct_turn(
+        request_id="req-r9-malformed",
+        state=init_res.state,
+        answer_text="Some vague attempt at answering the interview question.",
+    )
+    assert res.guard_verdict == TurnGuardVerdict.PASS
+    assert llm.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_r9_high_score_answers_question_false_ignored_and_graded() -> None:
+    """High rerank score + answers_question=False -> boolean ignored, graded normally."""
+    card = _sample_card("card-r9-high-false")
+    chunks = _sample_chunks()
+    picker = InMemoryCardBank([card])
+    llm = _StubLLMClient(label="missing", answers_question=False)
+    reranker = _SpyReranker(fixed_card_score=0.80)
+    svc = SessionApplicationService(
+        card_picker=picker,
+        embedder=_SpyEmbedder(),
+        retriever=FakeRetriever(list(chunks.values())),
+        reranker=reranker,
+        llm_client=llm,
+        guard_client=FakeGuardClient(),
+    )
+    init_res = await svc.init_session(session_id="s-r9-high-false", profile=_sample_profile())
+    res = await svc.conduct_turn(
+        request_id="req-r9-high-false",
+        state=init_res.state,
+        answer_text="The Python GIL serializes bytecode execution across OS threads.",
+    )
+    assert res.guard_verdict == TurnGuardVerdict.PASS
+    assert llm.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_r9_low_score_honest_decline_never_blocked_even_if_false() -> None:
+    """Honest decline shortcut prevents blocking even when rerank=0 and answers_question=False."""
+    card = _sample_card("card-r9-decline")
+    chunks = _sample_chunks()
+    picker = InMemoryCardBank([card])
+    llm = _StubLLMClient(label="missing", answers_question=False)
+    reranker = _SpyReranker(fixed_card_score=0.0)
+    svc = SessionApplicationService(
+        card_picker=picker,
+        embedder=_SpyEmbedder(),
+        retriever=FakeRetriever(list(chunks.values())),
+        reranker=reranker,
+        llm_client=llm,
+        guard_client=FakeGuardClient(),
+    )
+    init_res = await svc.init_session(session_id="s-r9-decline", profile=_sample_profile())
+    res = await svc.conduct_turn(
+        request_id="req-r9-decline",
+        state=init_res.state,
+        answer_text="Em chưa biết về phần này ạ.",
+    )
+    assert res.guard_verdict == TurnGuardVerdict.PASS
+    assert llm.calls == 1

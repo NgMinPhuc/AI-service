@@ -1,4 +1,4 @@
-"""Online turn orchestration: code guard -> retrieve+rerank (off_topic) -> G1 -> L1 -> policy."""
+"""Online turn orchestration: code guard -> retrieve+rerank -> G1 -> L1 (+off_topic) -> policy."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from ai_service.application.session.agent_retrieval import (
 from ai_service.application.session.grade_context import (
     L1_PROMPT_VERSION,
     build_l1_grade_context,
+    parse_answers_question,
     parse_l1_grades,
 )
 from ai_service.application.session.lead_in import (
@@ -46,6 +47,7 @@ from ai_service.domain.policy import (
     CardPicker,
     CvPassage,
     NuggetEvidence,
+    NuggetLabel,
     PolicyAction,
     PolicyConfig,
     SessionState,
@@ -67,7 +69,11 @@ DEFAULT_MIN_ANSWER_TOKENS = 3
 DEFAULT_MAX_ANSWER_TOKENS = 800
 DEFAULT_RETRIEVE_TOP_K = 20
 DEFAULT_EVIDENCE_TOP_N = 3
-# Measured reranker gap: max truly off-topic score 0.016 vs real answers >= 0.059..0.784.
+# Reranker on-topic fast-pass threshold: a score >= DEFAULT_TAU_OFF is strong evidence the
+# answer is on-topic, so L1 grades it unconditionally. A low score alone does NOT block
+# (short multilingual/Vietnamese answers can score 0.0); instead L1 also returns
+# `answers_question`, and OFF_TOPIC blocks only when reranker score < tau_off AND
+# `answers_question` is false AND no nugget is covered/partial/contradicted.
 DEFAULT_TAU_OFF = 0.05
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;:])\s+|\r?\n+")
@@ -535,7 +541,7 @@ async def conduct_turn(
                 step_ms["g1"] = int((time.perf_counter() - t0) * 1000)
             return verdict, reason
 
-    async def _run_retrieval_and_rerank() -> tuple[bool, list[Chunk]]:
+    async def _run_retrieval_and_rerank() -> tuple[bool, float, list[Chunk]]:
         # 1. Embed answer
         query_vector: list[float] | None = None
         with _tracer.start_as_current_span("turn.embed"):
@@ -586,7 +592,7 @@ async def conduct_turn(
 
         if not combined:
             step_ms["rerank"] = 0
-            return False, []
+            return False, 0.0, []
 
         # 3. Single rerank call over (card_chunks U top_20)
         with _tracer.start_as_current_span("turn.rerank"):
@@ -606,9 +612,10 @@ async def conduct_turn(
 
         card_scores = [c.score for c in reranked if c.chunk_id in card_cid_set]
         evidence = [c for c in reranked if c.chunk_id not in card_cid_set][:DEFAULT_EVIDENCE_TOP_N]
-        is_off_topic = bool(card_scores) and max(card_scores) < tau_off
+        best_score = max(card_scores) if card_scores else 0.0
+        reranker_low_score = bool(card_scores) and best_score < tau_off
 
-        if is_off_topic:
+        if reranker_low_score:
             # Fallback (a): question as query, answer as the single text.
             question_query = active_card.question_text.strip()
             if question_query:
@@ -628,8 +635,10 @@ async def conduct_turn(
                             [answer_chunk],
                             top_n=1,
                         )
+                        if qa_reranked:
+                            best_score = max(best_score, max(c.score for c in qa_reranked))
                         if any(c.score >= tau_off for c in qa_reranked):
-                            is_off_topic = False
+                            reranker_low_score = False
                     except ExternalServiceError:
                         raise
                     except Exception as exc:
@@ -639,7 +648,7 @@ async def conduct_turn(
                             (time.perf_counter() - t_extra) * 1000
                         )
 
-        if is_off_topic and active_card.kind in (CardKind.PROBE, CardKind.DIAGNOSE):
+        if reranker_low_score and active_card.kind in (CardKind.PROBE, CardKind.DIAGNOSE):
             # Fallback (b): for a follow-up card, score answer against the main card's context
             # (its nugget texts and their KB chunks) taken from session state.
             main_card_id, main_nugget_texts, main_cids = _main_card_context_from_state(
@@ -678,8 +687,10 @@ async def conduct_turn(
                             main_chunks,
                             top_n=len(main_chunks),
                         )
+                        if main_reranked:
+                            best_score = max(best_score, max(c.score for c in main_reranked))
                         if any(c.score >= tau_off for c in main_reranked):
-                            is_off_topic = False
+                            reranker_low_score = False
                     except ExternalServiceError:
                         raise
                     except Exception as exc:
@@ -689,7 +700,7 @@ async def conduct_turn(
                             (time.perf_counter() - t_extra) * 1000
                         )
 
-        if is_off_topic:
+        if reranker_low_score:
             # Fallback (c): existing sentence-level check.
             synth_chunks = [c for c in card_chunks if c.chunk_id.startswith(_SYNTH_CHUNK_PREFIXES)]
             pieces = _split_answer_sentences(answer_text)
@@ -703,8 +714,10 @@ async def conduct_turn(
                                 synth_chunks,
                                 top_n=len(synth_chunks),
                             )
+                            if piece_reranked:
+                                best_score = max(best_score, max(c.score for c in piece_reranked))
                             if any(c.score >= tau_off for c in piece_reranked):
-                                is_off_topic = False
+                                reranker_low_score = False
                                 break
                     except ExternalServiceError:
                         raise
@@ -715,35 +728,12 @@ async def conduct_turn(
                             (time.perf_counter() - t_extra) * 1000
                         )
 
-        if is_off_topic and is_honest_decline(answer_text):
-            is_off_topic = False
+        if reranker_low_score and is_honest_decline(answer_text):
+            reranker_low_score = False
 
-        return is_off_topic, evidence
+        return reranker_low_score, best_score, evidence
 
-    is_off_topic, evidence_chunks = await _run_retrieval_and_rerank()
-
-    if is_off_topic:
-        return await _finish_guard_blocked(
-            trace_id=trace_id,
-            request_id_hash=request_id_hash,
-            session_id=state.session_id,
-            answer_sha256=answer_sha256,
-            state=state,
-            card_picker=card_picker,
-            guard_verdict=TurnGuardVerdict.OFF_TOPIC,
-            guard_message=(
-                "Your answer appears off-topic for the current question. "
-                "Please focus on the technical topic being asked."
-            ),
-            policy_config=policy_config,
-            lead_in_threshold=lead_in_threshold,
-            chunk_resolver=chunk_resolver,
-            trace_repo=trace_repo,
-            turn_start=turn_start,
-            step_ms=step_ms,
-            retrieved_sources=tuple(evidence_chunks),
-            reranker=reranker,
-        )
+    reranker_low_score, best_rerank_score, evidence_chunks = await _run_retrieval_and_rerank()
 
     g1_verdict, g1_reason = await _run_g1()
 
@@ -853,6 +843,51 @@ async def conduct_turn(
 
     grades = parse_l1_grades(payload, active_card.nuggets, answer_text=answer_text)
 
+    # Post-L1 off-topic gate: only consulted when reranker score was low (and not an honest
+    # decline). Block as OFF_TOPIC only when L1 reports `answers_question == False` AND no
+    # nugget was graded covered, partial, or contradicted.
+    if reranker_low_score:
+        answers_question = parse_answers_question(payload)
+        has_substantive_nugget = any(
+            g.label in (NuggetLabel.COVERED, NuggetLabel.PARTIAL, NuggetLabel.CONTRADICTED)
+            for g in grades
+        )
+        block_off_topic = (not answers_question) and (not has_substantive_nugget)
+        logger.info(
+            "Low-score turn off-topic gate: score=%.4f answers_question=%s decision=%s",
+            best_rerank_score,
+            answers_question,
+            "off_topic" if block_off_topic else "grade",
+        )
+        if block_off_topic:
+            return await _finish_guard_blocked(
+                trace_id=trace_id,
+                request_id_hash=request_id_hash,
+                session_id=state.session_id,
+                answer_sha256=answer_sha256,
+                state=state,
+                card_picker=card_picker,
+                guard_verdict=TurnGuardVerdict.OFF_TOPIC,
+                guard_message=(
+                    "Your answer appears off-topic for the current question. "
+                    "Please focus on the technical topic being asked."
+                ),
+                policy_config=policy_config,
+                lead_in_threshold=lead_in_threshold,
+                chunk_resolver=chunk_resolver,
+                trace_repo=trace_repo,
+                turn_start=turn_start,
+                step_ms=step_ms,
+                retrieved_sources=tuple(evidence_chunks),
+                reranker=reranker,
+                cost=llm_cost,
+                model_id=llm_cost.model_id or l1_model_id,
+                prompt_version=prompt_version,
+                retrieval_mode=mode.value,
+                llm_calls=llm_calls,
+                tool_calls=tool_calls,
+            )
+
     # Step 7: Policy transition + lead-in for next card.
     with _tracer.start_as_current_span("turn.policy"):
         t0 = time.perf_counter()
@@ -951,6 +986,12 @@ async def _finish_guard_blocked(
     step_ms: dict[str, int],
     retrieved_sources: tuple[Chunk, ...],
     reranker: Reranker | None = None,
+    cost: TurnCost | None = None,
+    model_id: str = "",
+    prompt_version: str = L1_PROMPT_VERSION,
+    retrieval_mode: str = RetrievalMode.WORKFLOW.value,
+    llm_calls: int = 0,
+    tool_calls: int = 0,
 ) -> ConductTurnResult:
     with _tracer.start_as_current_span("turn.policy"):
         t0 = time.perf_counter()
@@ -989,6 +1030,7 @@ async def _finish_guard_blocked(
         )
         next_sources = await _resolve_card_sources(next_state.current_card, chunk_resolver)
 
+    effective_cost = cost if cost is not None else TurnCost()
     total_ms = int((time.perf_counter() - turn_start) * 1000)
     await _record_trace(
         trace_repo=trace_repo,
@@ -997,15 +1039,22 @@ async def _finish_guard_blocked(
         session_id=session_id,
         answer_sha256=answer_sha256,
         guard_verdict=GuardVerdict.BLOCK,
-        cost=TurnCost(),
+        cost=effective_cost,
         total_ms=total_ms,
-        model_id="",
+        model_id=model_id,
     )
 
     summary = TurnTraceSummaryData(
         trace_id=trace_id,
+        prompt_tokens=effective_cost.prompt_tokens,
+        completion_tokens=effective_cost.completion_tokens,
         latency_ms=total_ms,
+        estimated_cost_usd=effective_cost.estimated_cost_usd,
+        prompt_version=prompt_version,
         step_latencies_ms=step_ms,
+        retrieval_mode=retrieval_mode,
+        llm_calls=llm_calls,
+        tool_calls=tool_calls,
     )
     return ConductTurnResult(
         state=next_state,
