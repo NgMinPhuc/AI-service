@@ -1,7 +1,7 @@
 # Canonical skill taxonomy seed for AI-service and CV-service (ADR-0002).
 #
-# DO NOT EDIT MANUALLY. Regenerate via:
-#   python3 taxonomy/generate_skills.py
+# Generated once by Interview-proto/taxonomy/generate_skills.py, then extended by hand with skills
+# that real resumes and job posts mention. Keep the copies in AI-service and CV-service identical.
 #
 # Sources & Licenses:
 #   - Stack Overflow Tags & Tag Synonyms: CC-BY-SA-4.0 (Attribution: Stack Overflow contributors)
@@ -14,8 +14,8 @@
 # Notice: Derived fields from CC-BY-SA-4.0 and ODbL-1.0 sources require attribution and share-alike.
 
 schema_version: 1
-count: 208
-alias_count: 282
+count: 225
+alias_count: 347
 generated_from: "taxonomy/generate_skills.py"
 sources:
   - id: kb-index-group-b
@@ -127,6 +127,13 @@ skills:
     so_tag: arduino
     so_tag_count: 19456
     aliases: []
+  - id: argocd
+    name: "Argo CD"
+    category: devops
+    tier: B
+    so_tag: argocd
+    aliases:
+      - argo-cd
   - id: authentication
     name: Authentication
     category: security
@@ -148,6 +155,7 @@ skills:
     so_tag_count: 158423
     aliases:
       - amazon-web-services
+      - dynamodb
   - id: axios
     name: Axios
     category: web
@@ -193,6 +201,17 @@ skills:
     aliases:
       - backbone.js
       - backbonejs
+  - id: bash
+    name: "Bash / Shell scripting"
+    category: language
+    tier: B
+    so_tag: bash
+    aliases:
+      - bash-script
+      - bash-scripting
+      - shell-script
+      - shell-scripting
+      - shell-scripts
   - id: beam
     name: Apache Beam
     category: data
@@ -201,6 +220,14 @@ skills:
     so_tag_count: 4824
     aliases:
       - apache-beam
+  - id: bigquery
+    name: BigQuery
+    category: data
+    tier: B
+    so_tag: google-bigquery
+    aliases:
+      - "big query"
+      - google-bigquery
   - id: boost
     name: Boost
     category: systems
@@ -216,6 +243,15 @@ skills:
     so_tag_count: 103106
     aliases:
       - twitter-bootstrap
+  - id: c
+    name: C
+    category: language
+    tier: B
+    aliases:
+      - ansi-c
+      - c-language
+      - c-programming
+      - "ngôn ngữ c"
   - id: caching
     name: Caching
     category: fundamentals
@@ -242,6 +278,17 @@ skills:
     so_tag: celery
     so_tag_count: 9083
     aliases: []
+  - id: cicd
+    name: "CI/CD"
+    category: devops
+    tier: B
+    so_tag: cicd
+    aliases:
+      - ci-cd
+      - continuous-delivery
+      - continuous-deployment
+      - continuous-integration
+      - gitlab-ci
   - id: clojure
     name: Clojure
     category: language
@@ -306,6 +353,17 @@ skills:
     so_tag: couchdb
     so_tag_count: 6153
     aliases: []
+  - id: cpp
+    name: "C++"
+    category: language
+    tier: B
+    so_tag: "c++"
+    aliases:
+      - "c++"
+      - "c++11"
+      - "c++14"
+      - "c++17"
+      - "c++20"
   - id: csharp
     name: "C#"
     category: language
@@ -383,6 +441,12 @@ skills:
     tier: B
     so_tag: dask
     so_tag_count: 4544
+    aliases: []
+  - id: datadog
+    name: Datadog
+    category: devops
+    tier: B
+    so_tag: datadog
     aliases: []
   - id: dbt
     name: dbt
@@ -468,6 +532,8 @@ skills:
       - algorithm
       - algorithm-design
       - algorithms
+      - data-structures
+      - data-structures-and-algorithms
   - id: duckdb
     name: DuckDB
     category: database
@@ -487,6 +553,9 @@ skills:
     so_tag_count: 58518
     aliases:
       - elastic
+      - elk
+      - elk-stack
+      - kibana
   - id: electron
     name: Electron
     category: desktop
@@ -503,6 +572,16 @@ skills:
     so_tag: elixir
     so_tag_count: 9561
     aliases: []
+  - id: embedded-systems
+    name: "Embedded Systems / RTOS"
+    category: systems
+    tier: B
+    so_tag: embedded
+    aliases:
+      - embedded-c
+      - embedded-software
+      - freertos
+      - rtos
   - id: ember
     name: Ember.js
     category: web
@@ -576,6 +655,14 @@ skills:
     so_tag: ffmpeg
     so_tag_count: 26052
     aliases: []
+  - id: firebase
+    name: Firebase
+    category: database
+    tier: B
+    so_tag: firebase
+    aliases:
+      - cloud-firestore
+      - firestore
   - id: flask
     name: Flask
     category: web
@@ -632,6 +719,14 @@ skills:
     so_tag: gatsby
     so_tag_count: 5966
     aliases: []
+  - id: gcp
+    name: "Google Cloud"
+    category: cloud
+    tier: B
+    so_tag: google-cloud-platform
+    aliases:
+      - google-cloud
+      - google-cloud-platform
   - id: ggplot2
     name: ggplot2
     category: data
@@ -716,6 +811,14 @@ skills:
     so_tag: haskell
     so_tag_count: 51249
     aliases: []
+  - id: helm
+    name: Helm
+    category: devops
+    tier: B
+    so_tag: kubernetes-helm
+    aliases:
+      - helm-charts
+      - kubernetes-helm
   - id: hf-transformers
     name: Hugging Face Transformers
     category: ml
@@ -866,6 +969,13 @@ skills:
     so_tag_count: 22973
     aliases:
       - jestjs
+  - id: jetpack-compose
+    name: "Jetpack Compose"
+    category: mobile
+    tier: B
+    so_tag: android-jetpack-compose
+    aliases:
+      - android-jetpack-compose
   - id: jmeter
     name: Apache JMeter
     category: testing
@@ -985,6 +1095,18 @@ skills:
     so_tag: linux
     so_tag_count: 227480
     aliases: []
+  - id: llm
+    name: "LLM / RAG"
+    category: ml
+    tier: B
+    so_tag: large-language-model
+    aliases:
+      - large-language-model
+      - large-language-models
+      - llms
+      - prompt-engineering
+      - rag
+      - retrieval-augmented-generation
   - id: llvm
     name: LLVM
     category: systems
@@ -1092,6 +1214,14 @@ skills:
     so_tag: mockito
     so_tag_count: 13746
     aliases: []
+  - id: mongodb
+    name: MongoDB
+    category: database
+    tier: B
+    so_tag: mongodb
+    aliases:
+      - mongo
+      - mongoose
   - id: mpi
     name: MPI
     category: systems
@@ -1106,6 +1236,14 @@ skills:
     so_tag: mqtt
     so_tag_count: 6375
     aliases: []
+  - id: mysql
+    name: MySQL
+    category: database
+    tier: B
+    so_tag: mysql
+    aliases:
+      - innodb
+      - mariadb
   - id: neo4j
     name: Neo4j
     category: database
@@ -1235,6 +1373,7 @@ skills:
       - object-oriented-design
       - oo
       - oops
+      - solid-principles
   - id: openai-api
     name: OpenAI API
     category: ml
@@ -1570,6 +1709,17 @@ skills:
     so_tag: scipy
     so_tag_count: 21447
     aliases: []
+  - id: scrum
+    name: "Scrum / Agile"
+    category: tooling
+    tier: B
+    so_tag: scrum
+    aliases:
+      - agile-methodologies
+      - agile-methodology
+      - agile-scrum
+      - "agile/scrum"
+      - scrum-master
   - id: selenium
     name: Selenium
     category: testing
@@ -1595,6 +1745,7 @@ skills:
     so_tag_count: 82162
     aliases:
       - apache-spark
+      - pyspark
       - spark-cluster-framework
   - id: spring
     name: Spring
@@ -1605,9 +1756,14 @@ skills:
     so_tag: spring
     so_tag_count: 211091
     aliases:
+      - spring-boot
+      - spring-cloud
       - spring-config
+      - spring-data
       - spring-framework
       - spring-java-config
+      - spring-mvc
+      - spring-security
   - id: spring-webflux
     name: Spring WebFlux
     category: web
@@ -1650,6 +1806,13 @@ skills:
     so_tag: sqlalchemy
     so_tag_count: 23495
     aliases: []
+  - id: sqlite
+    name: SQLite
+    category: database
+    tier: B
+    so_tag: sqlite
+    aliases:
+      - sqlite3
   - id: storybook
     name: Storybook
     category: tooling
@@ -1685,6 +1848,7 @@ skills:
     aliases:
       - swift-language
       - swift1.2
+      - swiftui
   - id: symfony
     name: Symfony
     category: web
@@ -1698,7 +1862,9 @@ skills:
     tier: B
     so_tag: system-design
     so_tag_count: 628
-    aliases: []
+    aliases:
+      - microservice
+      - microservices
   - id: tensorflow
     name: TensorFlow
     category: ml
