@@ -70,10 +70,16 @@ class _SpyEmbedder(FakeEmbedder):
 
 
 class _SpyReranker(FakeReranker):
-    def __init__(self, *, fixed_card_score: float | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        fixed_card_score: float | None = None,
+        fixed_synth_score: float | None = None,
+    ) -> None:
         self.calls = 0
         self.last_chunk_ids: list[str] = []
         self._fixed_card_score = fixed_card_score
+        self._fixed_synth_score = fixed_synth_score
 
     async def rerank(
         self,
@@ -84,16 +90,20 @@ class _SpyReranker(FakeReranker):
     ) -> list[Chunk]:
         self.calls += 1
         self.last_chunk_ids = [c.chunk_id for c in chunks]
-        if self._fixed_card_score is not None:
-            scored = [
-                replace(
-                    c,
-                    score=self._fixed_card_score
-                    if c.chunk_id.startswith("c-card")
-                    else 0.8,
-                )
-                for c in chunks
-            ]
+        if self._fixed_card_score is not None or self._fixed_synth_score is not None:
+            scored: list[Chunk] = []
+            for c in chunks:
+                if c.chunk_id.startswith("__card__:"):
+                    score = (
+                        self._fixed_synth_score
+                        if self._fixed_synth_score is not None
+                        else (self._fixed_card_score if self._fixed_card_score is not None else 0.8)
+                    )
+                elif c.chunk_id.startswith("c-card"):
+                    score = self._fixed_card_score if self._fixed_card_score is not None else 0.8
+                else:
+                    score = 0.8
+                scored.append(replace(c, score=score))
             scored.sort(key=lambda c: (-c.score, c.chunk_id))
             return scored[:top_n]
         return await super().rerank(query, chunks, top_n=top_n)
@@ -352,7 +362,74 @@ async def test_single_rerank_off_topic_and_evidence_split() -> None:
     assert reranker.calls == 1
     assert llm.calls == 0
     assert "c-card-1" in reranker.last_chunk_ids
-    assert all(c.chunk_id != "c-card-1" for c in turn_res.retrieved_sources)
+    assert "__card__:card-1" in reranker.last_chunk_ids
+    assert all(
+        c.chunk_id not in {"c-card-1", "__card__:card-1"} for c in turn_res.retrieved_sources
+    )
+
+
+@pytest.mark.asyncio
+async def test_off_topic_uses_synthesized_card_chunk_and_excludes_it_from_evidence() -> None:
+    """A8: low KB chunk score + high synthesized card score => graded, synth not in evidence."""
+    card = _sample_card("card-a8")
+    chunks = _sample_chunks()
+    picker = InMemoryCardBank([card])
+    embedder = _SpyEmbedder()
+    reranker = _SpyReranker(fixed_card_score=0.25, fixed_synth_score=0.82)
+    llm = _StubLLMClient(label="covered")
+
+    async def resolve_chunks(cids: Any) -> dict[str, Chunk]:
+        return {cid: chunks[cid] for cid in cids if cid in chunks}
+
+    svc = SessionApplicationService(
+        card_picker=picker,
+        embedder=embedder,
+        retriever=FakeRetriever(list(chunks.values())),
+        reranker=reranker,
+        llm_client=llm,
+        guard_client=FakeGuardClient(),
+        chunk_resolver=resolve_chunks,
+        tau_off=0.35,
+    )
+    init_res = await svc.init_session(session_id="s-a8", profile=_sample_profile())
+    turn_res = await svc.conduct_turn(
+        request_id="req-a8-pass",
+        state=init_res.state,
+        answer_text="GIL chi cho phep mot thread chay bytecode tai mot thoi diem.",
+    )
+    assert turn_res.guard_verdict == TurnGuardVerdict.PASS
+    assert reranker.calls == 1
+    assert llm.calls == 1
+    assert "c-card-1" in reranker.last_chunk_ids
+    assert "__card__:card-a8" in reranker.last_chunk_ids
+    assert all(not c.chunk_id.startswith("__card__:") for c in turn_res.retrieved_sources)
+    assert all(not c.chunk_id.startswith("__card__:") for c in turn_res.next_question_sources)
+    assert "__card__:card-a8" not in llm.last_user_prompt
+
+    # All card-side scores low (both KB chunk and synthesized chunk < tau_off) => off_topic.
+    reranker_low = _SpyReranker(fixed_card_score=0.01, fixed_synth_score=0.01)
+    llm_low = _StubLLMClient(label="covered")
+    svc_low = SessionApplicationService(
+        card_picker=InMemoryCardBank([card]),
+        embedder=_SpyEmbedder(),
+        retriever=FakeRetriever(list(chunks.values())),
+        reranker=reranker_low,
+        llm_client=llm_low,
+        guard_client=FakeGuardClient(),
+        chunk_resolver=resolve_chunks,
+        tau_off=0.35,
+    )
+    init_low = await svc_low.init_session(session_id="s-a8-low", profile=_sample_profile())
+    off_res = await svc_low.conduct_turn(
+        request_id="req-a8-off",
+        state=init_low.state,
+        answer_text="Hom nay troi dep qua toi muon di uong ca phe.",
+    )
+    assert off_res.guard_verdict == TurnGuardVerdict.OFF_TOPIC
+    assert off_res.action == PolicyAction.REPEAT
+    assert reranker_low.calls == 1
+    assert llm_low.calls == 0
+    assert all(not c.chunk_id.startswith("__card__:") for c in off_res.retrieved_sources)
 
 
 @pytest.mark.asyncio

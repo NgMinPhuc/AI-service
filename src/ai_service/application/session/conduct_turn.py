@@ -167,30 +167,30 @@ def _find_cv_passage(state: SessionState, passage_id: str) -> CvPassage | None:
 
 
 def _synthesize_card_chunks(card: ActiveCardState, resolved: dict[str, Chunk]) -> list[Chunk]:
-    """Build card-side chunks for the single rerank call (real KB chunks or nugget fallback)."""
+    """Build card-side chunks for the single rerank call (KB chunks + synthesized card text)."""
     chunks: list[Chunk] = []
     seen: set[str] = set()
     for cid in _card_chunk_ids(card):
         if cid in resolved and cid not in seen:
             seen.add(cid)
             chunks.append(resolved[cid])
-    if chunks:
-        return chunks
 
-    # Fallback when card chunks are not in the KB store: synthesize from card question + nuggets.
-    fallback_text = " ".join([card.question_text, *(n.text for n in card.nuggets)]).strip()
-    if not fallback_text:
-        return []
-    return [
-        Chunk(
-            chunk_id=f"__card__:{card.card_id}",
-            document_id=card.card_id,
-            parent_id=None,
-            index_text=fallback_text,
-            heading_path=card.skill_id,
-            skills=(card.skill_id,),
+    # Always include synthesized card text (question + nuggets) alongside resolved KB chunks
+    # so short or multilingual answers matching the question directly are not flagged off-topic.
+    synth_text = " ".join([card.question_text, *(n.text for n in card.nuggets)]).strip()
+    synth_cid = f"__card__:{card.card_id}"
+    if synth_text and synth_cid not in seen:
+        chunks.append(
+            Chunk(
+                chunk_id=synth_cid,
+                document_id=card.card_id,
+                parent_id=None,
+                index_text=synth_text,
+                heading_path=card.skill_id,
+                skills=(card.skill_id,),
+            )
         )
-    ]
+    return chunks
 
 
 async def conduct_turn(
