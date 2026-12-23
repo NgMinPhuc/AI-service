@@ -528,18 +528,31 @@ async def conduct_turn(
         )
 
     # Steps 4 & 5: Run G1 guard and (embed -> hybrid retrieve -> single rerank) in parallel.
-    async def _run_g1() -> tuple[GuardVerdict, str]:
+    async def _run_g1() -> tuple[GuardVerdict, str, TurnCost]:
         with _tracer.start_as_current_span("turn.guard_g1"):
             t0 = time.perf_counter()
             try:
-                verdict, reason = await guard_client.check_input(answer_text)
+                if hasattr(guard_client, "check_input_with_cost"):
+                    verdict, reason, g1_cost = await cast(Any, guard_client).check_input_with_cost(
+                        answer_text,
+                        trace_id=trace_id,
+                    )
+                elif "trace_id" in inspect.signature(guard_client.check_input).parameters:
+                    verdict, reason = await cast(Any, guard_client).check_input(
+                        answer_text,
+                        trace_id=trace_id,
+                    )
+                    g1_cost = TurnCost()
+                else:
+                    verdict, reason = await guard_client.check_input(answer_text)
+                    g1_cost = TurnCost()
             except ExternalServiceError:
                 raise
             except Exception as exc:
                 raise ExternalServiceError(f"G1 guard failed: {exc}") from exc
             finally:
                 step_ms["g1"] = int((time.perf_counter() - t0) * 1000)
-            return verdict, reason
+            return verdict, reason, g1_cost
 
     async def _run_retrieval_and_rerank() -> tuple[bool, float, list[Chunk]]:
         # 1. Embed answer
@@ -735,7 +748,7 @@ async def conduct_turn(
 
     reranker_low_score, best_rerank_score, evidence_chunks = await _run_retrieval_and_rerank()
 
-    g1_verdict, g1_reason = await _run_g1()
+    g1_verdict, g1_reason, g1_cost = await _run_g1()
 
     if g1_verdict == GuardVerdict.BLOCK:
         msg = (
@@ -761,6 +774,8 @@ async def conduct_turn(
             step_ms=step_ms,
             retrieved_sources=tuple(evidence_chunks),
             reranker=reranker,
+            cost=g1_cost,
+            model_id=g1_cost.model_id,
         )
 
     # Step 6: L1 grading — fixed workflow (default) or A17 bounded agent retrieval.
@@ -824,12 +839,21 @@ async def conduct_turn(
             span.set_attribute("ai.retrieval_mode", mode.value)
             t0 = time.perf_counter()
             try:
-                payload, llm_cost = await llm_client.generate_json(
-                    system_prompt=prompt.system_prompt,
-                    user_prompt=prompt.user_prompt,
-                    model_id=l1_model_id,
-                    max_tokens=1024,
-                )
+                if "trace_id" in inspect.signature(llm_client.generate_json).parameters:
+                    payload, llm_cost = await llm_client.generate_json(
+                        system_prompt=prompt.system_prompt,
+                        user_prompt=prompt.user_prompt,
+                        model_id=l1_model_id,
+                        max_tokens=1024,
+                        trace_id=trace_id,
+                    )
+                else:
+                    payload, llm_cost = await llm_client.generate_json(
+                        system_prompt=prompt.system_prompt,
+                        user_prompt=prompt.user_prompt,
+                        model_id=l1_model_id,
+                        max_tokens=1024,
+                    )
             except ExternalServiceError:
                 raise
             except Exception as exc:
@@ -840,6 +864,12 @@ async def conduct_turn(
         prompt_version = prompt.prompt_version
         llm_calls = 1
         tool_calls = 0
+
+    if g1_cost.estimated_cost_usd > 0.0:
+        llm_cost = replace(
+            llm_cost,
+            estimated_cost_usd=llm_cost.estimated_cost_usd + g1_cost.estimated_cost_usd,
+        )
 
     grades = parse_l1_grades(payload, active_card.nuggets, answer_text=answer_text)
 
@@ -1145,15 +1175,3 @@ async def _record_trace(
                 session_id,
                 exc_info=True,
             )
-        if model_id and (
-            cost.prompt_tokens > 0 or cost.completion_tokens > 0 or cost.estimated_cost_usd > 0.0
-        ):
-            try:
-                await trace_repo.record_llm_usage(model_id=model_id, cost=cost)
-            except Exception:
-                logger.warning(
-                    "Failed to record LLM usage (trace_id=%s, model_id=%s)",
-                    trace_id,
-                    model_id,
-                    exc_info=True,
-                )

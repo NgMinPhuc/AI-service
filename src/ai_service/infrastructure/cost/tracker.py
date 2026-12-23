@@ -20,6 +20,7 @@ class UsageKind(StrEnum):
     L1 = "L1"
     L2 = "L2"
     L3 = "L3"
+    L5 = "L5"
     G1 = "G1"
     RERANK = "rerank"
 

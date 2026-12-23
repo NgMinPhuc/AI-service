@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Mapping
 from typing import Any
 
@@ -284,12 +285,21 @@ async def build_report_record(
                     "non-empty string keys: user_advice, recruiter_summary, admin_notes."
                 )
             )
-            raw, cost = await llm_client.generate_json(
-                system_prompt=REPORT_SYSTEM_PROMPT,
-                user_prompt=prompt,
-                model_id=model_id,
-                max_tokens=max_tokens,
-            )
+            if "usage_kind" in inspect.signature(llm_client.generate_json).parameters:
+                raw, cost = await llm_client.generate_json(
+                    system_prompt=REPORT_SYSTEM_PROMPT,
+                    user_prompt=prompt,
+                    model_id=model_id,
+                    max_tokens=max_tokens,
+                    usage_kind="L5",
+                )
+            else:
+                raw, cost = await llm_client.generate_json(
+                    system_prompt=REPORT_SYSTEM_PROMPT,
+                    user_prompt=prompt,
+                    model_id=model_id,
+                    max_tokens=max_tokens,
+                )
             total_cost = _merge_costs(total_cost, cost)
             try:
                 narratives = ReportNarratives.model_validate(raw)

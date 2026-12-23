@@ -129,6 +129,8 @@ class FakeLLMClient:
         user_prompt: str,
         model_id: str,
         max_tokens: int = 1024,
+        usage_kind: str = "L1",
+        trace_id: str | None = None,
     ) -> tuple[dict[str, Any], TurnCost]:
         digest = hashlib.sha256(f"{model_id}|{system_prompt}|{user_prompt}".encode()).hexdigest()
         cost = TurnCost(

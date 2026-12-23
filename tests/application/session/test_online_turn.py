@@ -717,7 +717,6 @@ async def test_trace_repo_failure_is_best_effort_and_caches_request_id(
         )
     assert first.guard_verdict == TurnGuardVerdict.PASS
     assert any("Failed to record turn trace" in r.message for r in caplog.records)
-    assert any("Failed to record LLM usage" in r.message for r in caplog.records)
 
     # Retry with same request_id must hit the idempotency cache (LLM not called again).
     second = await svc.conduct_turn(

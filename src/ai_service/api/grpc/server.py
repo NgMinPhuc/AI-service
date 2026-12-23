@@ -16,6 +16,8 @@ from ai import (
 from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 from grpc_reflection.v1alpha import reflection
 
+from ai_service.api.grpc.interceptors import RequestValidationAndErrorInterceptor
+
 SERVICE_NAMES = (
     session_service_pb2.DESCRIPTOR.services_by_name["SessionService"].full_name,
     knowledge_service_pb2.DESCRIPTOR.services_by_name["KnowledgeService"].full_name,
@@ -33,7 +35,8 @@ def build_grpc_server(
     enable_reflection: bool = False,
 ) -> tuple[grpc.aio.Server, int]:
     """Create and configure the gRPC aio server, binding to [::]:port."""
-    server = grpc.aio.server(interceptors=list(interceptors))
+    all_interceptors = [*interceptors, RequestValidationAndErrorInterceptor()]
+    server = grpc.aio.server(interceptors=all_interceptors)
 
     session_service_pb2_grpc.add_SessionServiceServicer_to_server(session_servicer, server)  # type: ignore[no-untyped-call]
     knowledge_service_pb2_grpc.add_KnowledgeServiceServicer_to_server(knowledge_servicer, server)  # type: ignore[no-untyped-call]

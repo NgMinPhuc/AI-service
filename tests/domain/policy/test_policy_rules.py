@@ -558,3 +558,17 @@ def test_single_skill_short_session_does_not_end_early() -> None:
     state = _state_after_turns(7, ("a",), 5)
     covered = (NuggetEvidence("a", "n", "t", NuggetImportance.CORE, NuggetLabel.COVERED),)
     assert decide_next_action(state, covered)[0] == PolicyAction.ADVANCE
+
+
+def test_single_skill_long_session_uses_all_chosen_turns() -> None:
+    """A confident score must not end a one-topic session before the chosen turn count."""
+    covered = (NuggetEvidence("a", "n", "t", NuggetImportance.CORE, NuggetLabel.COVERED),)
+    for turns in (2, 5, 9):
+        state = _state_after_turns(10, ("a",), turns)
+        sure = SkillState(skill_id="a", beta=BetaParams(40.0, 2.0), turns_asked=turns)
+        state = type(state)(**{**state.__dict__, "skill_states": {"a": sure}})
+        assert sure.beta.variance < PolicyConfig().variance_threshold
+        assert decide_next_action(state, covered)[0] == PolicyAction.ADVANCE
+    assert decide_next_action(_state_after_turns(10, ("a",), 10), covered)[0] == (
+        PolicyAction.END_SESSION
+    )

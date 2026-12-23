@@ -202,12 +202,7 @@ class SessionApplicationService:
             )
 
             if self._chunk_resolver is not None:
-                cids = [
-                    cid
-                    for n in updated_card.nuggets
-                    for cid in n.chunk_ids
-                    if cid
-                ]
+                cids = [cid for n in updated_card.nuggets for cid in n.chunk_ids if cid]
                 if cids:
                     resolved = await self._chunk_resolver(cids)
                     seen: set[str] = set()
@@ -219,8 +214,7 @@ class SessionApplicationService:
                     first_sources = tuple(ordered)
 
         out_of_kb = tuple(
-            (sid, self._skill_names.get(sid, sid))
-            for sid in state.out_of_kb_skill_ids
+            (sid, self._skill_names.get(sid, sid)) for sid in state.out_of_kb_skill_ids
         )
         return InitSessionResult(
             state=state,
@@ -270,18 +264,13 @@ class SessionApplicationService:
 
     async def build_report(self, state: SessionState) -> BuildReportResult:
         """Build final session report, 3-view ReportRecord (1 LLM call), and hydrate ChunkRefs."""
-        report, record, cost = await build_report_record(
+        report, record, _cost = await build_report_record(
             state,
             llm_client=self._llm_client,
             model_id=self._l1_model_id,
             config=self._policy_config,
             skill_names=self._skill_names,
         )
-        if self._trace_repo is not None and (cost.prompt_tokens > 0 or cost.completion_tokens > 0):
-            await self._trace_repo.record_llm_usage(
-                model_id=cost.model_id or self._l1_model_id,
-                cost=cost,
-            )
 
         chunk_lookup: dict[str, Chunk] = {}
         if self._report_chunk_resolver is not None:
