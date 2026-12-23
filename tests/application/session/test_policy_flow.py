@@ -160,7 +160,7 @@ async def test_15_turn_deterministic_scenario_and_report() -> None:
     assert state.total_turns == 15
     assert state.session_finished is True
     assert actions_seen[0] == PolicyAction.DIAGNOSE
-    assert actions_seen[1] == PolicyAction.PROBE
+    assert actions_seen[1] == PolicyAction.ADVANCE
     assert actions_seen[-1] == PolicyAction.END_SESSION
     assert PolicyAction.SWITCH_SKILL in actions_seen
 

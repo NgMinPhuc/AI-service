@@ -85,6 +85,23 @@ class _StaticCardPicker:
                 return card
         return None
 
+    async def list_follow_ups(
+        self,
+        *,
+        parent_card_id: str,
+        kind: CardKind,
+        exclude_ids: Sequence[str] = (),
+    ) -> list[Card]:
+        excluded = set(exclude_ids)
+        return [
+            card
+            for card in self._cards
+            if (not card.is_rejected)
+            and card.parent_card_id == parent_card_id
+            and card.kind == kind
+            and card.card_id not in excluded
+        ]
+
 
 class _ScriptedAgentLLM:
     """Fake ToolUseLLMClient that replays scripted tool calls before emitting grades."""
