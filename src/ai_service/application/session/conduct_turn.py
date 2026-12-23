@@ -25,6 +25,7 @@ from ai_service.application.session.grade_context import (
     L1_PROMPT_VERSION,
     build_l1_grade_context,
     parse_answers_question,
+    parse_declines,
     parse_l1_grades,
 )
 from ai_service.application.session.lead_in import (
@@ -874,19 +875,21 @@ async def conduct_turn(
     grades = parse_l1_grades(payload, active_card.nuggets, answer_text=answer_text)
 
     # Post-L1 off-topic gate: only consulted when reranker score was low (and not an honest
-    # decline). Block as OFF_TOPIC only when L1 reports `answers_question == False` AND no
-    # nugget was graded covered, partial, or contradicted.
+    # decline). Block as OFF_TOPIC only when L1 reports `answers_question == False` AND
+    # `declines == False` AND no nugget was graded covered, partial, or contradicted.
     if reranker_low_score:
         answers_question = parse_answers_question(payload)
+        declines = parse_declines(payload)
         has_substantive_nugget = any(
             g.label in (NuggetLabel.COVERED, NuggetLabel.PARTIAL, NuggetLabel.CONTRADICTED)
             for g in grades
         )
-        block_off_topic = (not answers_question) and (not has_substantive_nugget)
+        block_off_topic = (not answers_question) and (not declines) and (not has_substantive_nugget)
         logger.info(
-            "Low-score turn off-topic gate: score=%.4f answers_question=%s decision=%s",
+            "Low-score turn off-topic gate: score=%.4f answers_question=%s declines=%s decision=%s",
             best_rerank_score,
             answers_question,
+            declines,
             "off_topic" if block_off_topic else "grade",
         )
         if block_off_topic:
