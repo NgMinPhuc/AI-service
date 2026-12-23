@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from dataclasses import replace
 
-from ai_service.domain.models import Card, NuggetImportance
+from ai_service.domain.models import Card, CardKind, NuggetImportance
 from ai_service.domain.policy.beta import initial_beta, update_skill_state
 from ai_service.domain.policy.config import PolicyConfig
 from ai_service.domain.policy.models import (
@@ -205,18 +205,24 @@ def decide_next_action(
     if skill_state is None:
         return PolicyAction.END_SESSION, None
 
-    # 1. Core contradicted -> diagnose
-    for ev in turn_evidences:
-        if ev.importance == NuggetImportance.CORE and ev.label == NuggetLabel.CONTRADICTED:
-            return PolicyAction.DIAGNOSE, ev.nugget_id
+    # At most one follow-up per main card: skip PROBE/DIAGNOSE after a follow-up turn.
+    is_follow_up = state.current_card is not None and state.current_card.kind in (
+        CardKind.PROBE,
+        CardKind.DIAGNOSE,
+    )
+    if not is_follow_up:
+        # 1. Core contradicted -> diagnose
+        for ev in turn_evidences:
+            if ev.importance == NuggetImportance.CORE and ev.label == NuggetLabel.CONTRADICTED:
+                return PolicyAction.DIAGNOSE, ev.nugget_id
 
-    # 2. Core missing or partial -> probe
-    for ev in turn_evidences:
-        if ev.importance == NuggetImportance.CORE and ev.label in (
-            NuggetLabel.MISSING,
-            NuggetLabel.PARTIAL,
-        ):
-            return PolicyAction.PROBE, ev.nugget_id
+        # 2. Core missing or partial -> probe
+        for ev in turn_evidences:
+            if ev.importance == NuggetImportance.CORE and ev.label in (
+                NuggetLabel.MISSING,
+                NuggetLabel.PARTIAL,
+            ):
+                return PolicyAction.PROBE, ev.nugget_id
 
     # 3. Switch skill when Var < threshold or T_max reached (only if no diagnose/probe pending)
     should_switch = (
@@ -262,7 +268,14 @@ def apply_guard_block(
         NuggetGrade(nugget_id=n.nugget_id, label=NuggetLabel.MISSING)
         for n in card.nuggets
     )
-    updated_skill, evidences = update_skill_state(skill_state, card, missing_grades, cfg)
+    updated_skill, evidences = update_skill_state(
+        skill_state,
+        card,
+        missing_grades,
+        cfg,
+        claimed_in_cv=(skill_id in state.profile.cv_skill_ids),
+        guard_blocked=True,
+    )
     updated_skill = replace(updated_skill, turns_asked=updated_skill.turns_asked + 1)
 
     new_skill_states = dict(state.skill_states)

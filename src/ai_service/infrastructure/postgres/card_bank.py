@@ -239,6 +239,37 @@ class PostgresCardBank:
                 target_nugget_id=target_nugget_id,
             )
 
+    async def list_follow_ups(
+        self,
+        *,
+        parent_card_id: str,
+        kind: CardKind,
+        exclude_ids: Collection[str] = (),
+    ) -> list[Card]:
+        excluded = set(exclude_ids)
+        async with (
+            await psycopg.AsyncConnection.connect(self._database_url) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                """
+                SELECT card_id, skill_ids, kind, question_text, difficulty,
+                       parent_card_id, rejected_at, rejected_reason, created_at
+                FROM cards
+                WHERE rejected_at IS NULL
+                  AND parent_card_id = %s
+                  AND kind = %s
+                ORDER BY card_id ASC
+                """,
+                (parent_card_id, kind.value),
+            )
+            rows = [r for r in await cur.fetchall() if str(r[0]) not in excluded]
+            if not rows:
+                return []
+            card_ids = [str(r[0]) for r in rows]
+            nuggets_map = await self._load_nuggets(cur, card_ids)
+            return [self._row_to_card(r, nuggets_map.get(str(r[0]), ())) for r in rows]
+
     async def _load_nuggets(
         self,
         cur: psycopg.AsyncCursor[tuple[object, ...]],
@@ -359,3 +390,22 @@ class InMemoryCardBank:
             parent_card_id=parent_card_id,
             target_nugget_id=target_nugget_id,
         )
+
+    async def list_follow_ups(
+        self,
+        *,
+        parent_card_id: str,
+        kind: CardKind,
+        exclude_ids: Collection[str] = (),
+    ) -> list[Card]:
+        excluded = set(exclude_ids)
+        cards = [
+            c
+            for c in self._cards.values()
+            if (not c.is_rejected)
+            and c.parent_card_id == parent_card_id
+            and c.kind == kind
+            and c.card_id not in excluded
+        ]
+        cards.sort(key=lambda c: c.card_id)
+        return cards

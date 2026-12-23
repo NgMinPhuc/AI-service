@@ -4,6 +4,7 @@ from ai_service.domain.policy.beta import (
     apply_nugget_label,
     initial_beta,
     nugget_weight,
+    replay_skill_beta,
     update_skill_state,
 )
 from ai_service.domain.policy.config import PolicyConfig
@@ -66,6 +67,7 @@ __all__ = [
     "initial_beta",
     "nugget_weight",
     "rank_skills",
+    "replay_skill_beta",
     "select_card_from_pool",
     "snapshot_card",
     "update_skill_state",

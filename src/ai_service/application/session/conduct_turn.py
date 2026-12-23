@@ -318,6 +318,7 @@ async def conduct_turn(
             turn_start=turn_start,
             step_ms=step_ms,
             retrieved_sources=(),
+            reranker=reranker,
         )
 
     # Steps 4 & 5: Run G1 guard and (embed -> hybrid retrieve -> single rerank) in parallel.
@@ -460,6 +461,7 @@ async def conduct_turn(
             turn_start=turn_start,
             step_ms=step_ms,
             retrieved_sources=tuple(evidence_chunks),
+            reranker=reranker,
         )
 
     g1_verdict, g1_reason = await _run_g1()
@@ -487,6 +489,7 @@ async def conduct_turn(
             turn_start=turn_start,
             step_ms=step_ms,
             retrieved_sources=tuple(evidence_chunks),
+            reranker=reranker,
         )
 
     # Step 6: L1 grading — fixed workflow (default) or A17 bounded agent retrieval.
@@ -578,6 +581,8 @@ async def conduct_turn(
             grades=grades,
             guard_blocked=False,
             config=policy_config,
+            reranker=reranker,
+            step_ms=step_ms,
         )
         step_ms["policy"] = int((time.perf_counter() - t0) * 1000)
 
@@ -664,6 +669,7 @@ async def _finish_guard_blocked(
     turn_start: float,
     step_ms: dict[str, int],
     retrieved_sources: tuple[Chunk, ...],
+    reranker: Reranker | None = None,
 ) -> ConductTurnResult:
     with _tracer.start_as_current_span("turn.policy"):
         t0 = time.perf_counter()
@@ -672,6 +678,8 @@ async def _finish_guard_blocked(
             card_picker=card_picker,
             guard_blocked=True,
             config=policy_config,
+            reranker=reranker,
+            step_ms=step_ms,
         )
         step_ms["policy"] = int((time.perf_counter() - t0) * 1000)
 

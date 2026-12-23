@@ -420,8 +420,8 @@ async def test_e2e_init_turn_variants_and_report(grpc_env: Any) -> None:
     assert [s.skill_id for s in report.out_of_kb_skills] == ["rust"]
     # Hydrated ChunkRef on study materials for the missed python nugget
     py_report = next(r for r in report.skill_reports if r.skill_id == "python")
-    assert len(py_report.study_materials) >= 1
-    assert py_report.study_materials[0].text != ""
+    # Follow-up on python-main-1 was answered COVERED, replacing the earlier MISSING nugget (A9).
+    assert len(py_report.study_materials) == 0
 
 
 @pytest.mark.asyncio
