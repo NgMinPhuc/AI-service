@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
@@ -65,6 +66,11 @@ DEFAULT_MAX_ANSWER_TOKENS = 800
 DEFAULT_RETRIEVE_TOP_K = 20
 DEFAULT_EVIDENCE_TOP_N = 3
 DEFAULT_TAU_OFF = 0.35
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;:])\s+|\r?\n+")
+_MIN_SENTENCE_CHARS = 20
+_MAX_SENTENCE_PIECES = 8
+_SYNTH_CHUNK_PREFIXES = ("__card__:", "__card_q__:")
 
 ChunkResolver = Callable[[Sequence[str]], Awaitable[dict[str, Chunk]]]
 ParentChunkResolver = Callable[[Sequence[str]], Awaitable[list[ParentChunk]]]
@@ -166,6 +172,13 @@ def _find_cv_passage(state: SessionState, passage_id: str) -> CvPassage | None:
     return None
 
 
+def _split_answer_sentences(answer_text: str) -> list[str]:
+    """Split answer into sentence pieces for off-topic fallback scoring."""
+    raw_pieces = _SENTENCE_SPLIT_RE.split(answer_text.strip())
+    pieces = [p.strip() for p in raw_pieces if len(p.strip()) >= _MIN_SENTENCE_CHARS]
+    return pieces[:_MAX_SENTENCE_PIECES]
+
+
 def _synthesize_card_chunks(card: ActiveCardState, resolved: dict[str, Chunk]) -> list[Chunk]:
     """Build card-side chunks for the single rerank call (KB chunks + synthesized card text)."""
     chunks: list[Chunk] = []
@@ -180,12 +193,30 @@ def _synthesize_card_chunks(card: ActiveCardState, resolved: dict[str, Chunk]) -
     synth_text = " ".join([card.question_text, *(n.text for n in card.nuggets)]).strip()
     synth_cid = f"__card__:{card.card_id}"
     if synth_text and synth_cid not in seen:
+        seen.add(synth_cid)
         chunks.append(
             Chunk(
                 chunk_id=synth_cid,
                 document_id=card.card_id,
                 parent_id=None,
                 index_text=synth_text,
+                heading_path=card.skill_id,
+                skills=(card.skill_id,),
+            )
+        )
+
+    # When the card has nuggets, also add a question-only chunk so short answers to follow-up
+    # questions are not diluted by nugget text.
+    question_text = card.question_text.strip()
+    q_cid = f"__card_q__:{card.card_id}"
+    if card.nuggets and question_text and question_text != synth_text and q_cid not in seen:
+        seen.add(q_cid)
+        chunks.append(
+            Chunk(
+                chunk_id=q_cid,
+                document_id=card.card_id,
+                parent_id=None,
+                index_text=question_text,
                 heading_path=card.skill_id,
                 skills=(card.skill_id,),
             )
@@ -377,6 +408,34 @@ async def conduct_turn(
             :DEFAULT_EVIDENCE_TOP_N
         ]
         is_off_topic = bool(card_scores) and max(card_scores) < tau_off
+
+        if is_off_topic:
+            synth_chunks = [
+                c for c in card_chunks if c.chunk_id.startswith(_SYNTH_CHUNK_PREFIXES)
+            ]
+            pieces = _split_answer_sentences(answer_text)
+            if synth_chunks and len(pieces) >= 2:
+                with _tracer.start_as_current_span("turn.rerank_sentences"):
+                    t_extra = time.perf_counter()
+                    try:
+                        for piece in pieces:
+                            piece_reranked = await reranker.rerank(
+                                piece,
+                                synth_chunks,
+                                top_n=len(synth_chunks),
+                            )
+                            if any(c.score >= tau_off for c in piece_reranked):
+                                is_off_topic = False
+                                break
+                    except ExternalServiceError:
+                        raise
+                    except Exception as exc:
+                        raise ExternalServiceError(f"Reranker failed: {exc}") from exc
+                    finally:
+                        step_ms["rerank"] = step_ms.get("rerank", 0) + int(
+                            (time.perf_counter() - t_extra) * 1000
+                        )
+
         return is_off_topic, evidence
 
     is_off_topic, evidence_chunks = await _run_retrieval_and_rerank()
