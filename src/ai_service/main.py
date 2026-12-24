@@ -42,6 +42,7 @@ from ai_service.infrastructure.bedrock.verifier import BedrockVerifierClient
 from ai_service.infrastructure.chunking.chunker import MarkdownDocumentChunker
 from ai_service.infrastructure.config import Settings
 from ai_service.infrastructure.cost.tracker import CostTracker
+from ai_service.infrastructure.cpu_priority import CpuPriorityGate
 from ai_service.infrastructure.embedding.qwen3_embedder import (
     FakeEmbedder as FakeQueryEmbedder,
 )
@@ -141,15 +142,26 @@ async def serve(settings: Settings | None = None) -> None:
             trace_repo=trace_repo,
         )
 
+        cpu_gate = CpuPriorityGate()
+
         embedder: Qwen3CpuEmbedder | FakeQueryEmbedder
         if cfg.embed_fake:
             embedder = FakeQueryEmbedder(dim=cfg.embed_dim)
         else:
-            embedder = Qwen3CpuEmbedder(cfg.embed_model_path, dim=cfg.embed_dim)
+            embedder = Qwen3CpuEmbedder(
+                cfg.embed_model_path,
+                dim=cfg.embed_dim,
+                bulk_batch_size=cfg.embed_bulk_batch_size,
+                priority_gate=cpu_gate,
+            )
 
         retriever = HybridRetriever(pool=pool, embedder=embedder)
 
-        reranker: Reranker = build_reranker(cfg, cost_tracker=cost_tracker)
+        reranker: Reranker = build_reranker(
+            cfg,
+            cost_tracker=cost_tracker,
+            priority_gate=cpu_gate,
+        )
 
         llm_client: LLMClient
         if cfg.llm_fake:
