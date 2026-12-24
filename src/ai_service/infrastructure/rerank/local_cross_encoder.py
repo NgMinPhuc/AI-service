@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import threading
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ai_service.domain.models import Chunk
+from ai_service.infrastructure.cpu_priority import CpuPriorityGate
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +52,7 @@ class LocalCrossEncoderReranker:
         dtype: str = "auto",
         device: str = "cpu",
         model: Any | None = None,
+        priority_gate: CpuPriorityGate | None = None,
     ) -> None:
         self._model_path = str(model_path)
         self._batch_size = batch_size
@@ -57,6 +60,7 @@ class LocalCrossEncoderReranker:
         self._dtype = dtype
         self._device = device
         self._model: Any = model
+        self._priority_gate = priority_gate
         self._load_lock = threading.Lock()
         self._infer_lock = threading.Lock()
 
@@ -113,18 +117,27 @@ class LocalCrossEncoderReranker:
         if not texts:
             return []
         self.load()
-        pairs = [(query, text) for text in texts]
+        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        ordered_pairs = [(query, texts[i]) for i in order]
         started = time.monotonic()
-        with self._infer_lock:
+        gate_ctx = (
+            self._priority_gate.interactive()
+            if self._priority_gate is not None
+            else contextlib.nullcontext()
+        )
+        with gate_ctx, self._infer_lock:
             raw_scores = self._model.predict(
-                pairs,
+                ordered_pairs,
                 batch_size=self._batch_size,
                 show_progress_bar=False,
             )
-        scores = [
+        ordered_scores = [
             _sigmoid(float(val.item()) if hasattr(val, "item") else float(val))
             for val in raw_scores
         ]
+        scores = [0.0] * len(texts)
+        for orig_idx, score in zip(order, ordered_scores, strict=True):
+            scores[orig_idx] = score
         latency_ms = int((time.monotonic() - started) * 1000)
         logger.info(
             "local_rerank_completed",

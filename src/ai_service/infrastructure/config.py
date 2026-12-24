@@ -78,6 +78,11 @@ class Settings(BaseSettings):
         ge=64,
         le=512,
     )
+    rerank_batch_size: int = Field(
+        default=16,
+        alias="RERANK_BATCH_SIZE",
+        ge=1,
+    )
     rerank_dtype: Literal["auto", "float32", "bfloat16"] = Field(
         default="auto",
         alias="RERANK_DTYPE",
@@ -93,6 +98,7 @@ class Settings(BaseSettings):
         alias="EMBED_MODEL_PATH",
     )
     embed_dim: int = Field(default=512, alias="EMBED_DIM", ge=1)
+    embed_bulk_batch_size: int = Field(default=4, alias="EMBED_BULK_BATCH_SIZE", ge=1)
 
     # Policy & retrieval thresholds (tau, tau_off, theta, k)
     policy_tau: float = Field(default=0.65, alias="POLICY_TAU", ge=0.0, le=1.0)
