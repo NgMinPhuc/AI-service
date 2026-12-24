@@ -68,6 +68,11 @@ _tracer = trace.get_tracer("ai-service.session")
 
 DEFAULT_MIN_ANSWER_TOKENS = 3
 DEFAULT_MAX_ANSWER_TOKENS = 800
+DEFAULT_MAX_UNBROKEN_TOKEN_CHARS = 200
+_URL_PREFIX_RE = re.compile(r"^(?:https?://|ftp://|www\.)", re.IGNORECASE)
+_SPACELESS_SCRIPT_RE = re.compile(
+    r"[\u0e00-\u0e7f\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]"
+)
 DEFAULT_RETRIEVE_TOP_K = 20
 DEFAULT_EVIDENCE_TOP_N = 3
 # Reranker on-topic fast-pass threshold: a score >= DEFAULT_TAU_OFF is strong evidence the
@@ -290,14 +295,36 @@ class ConductTurnResult:
     next_question_sources: tuple[Chunk, ...] = ()
 
 
+def _is_url_token(token: str) -> bool:
+    return bool(_URL_PREFIX_RE.match(token.lstrip("([<\"'")))
+
+
+def _is_spaceless_script_token(token: str) -> bool:
+    if not token:
+        return False
+    return len(_SPACELESS_SCRIPT_RE.findall(token)) / len(token) >= 0.3
+
+
 def check_code_guard(
     answer_text: str,
     *,
     min_tokens: int = DEFAULT_MIN_ANSWER_TOKENS,
     max_tokens: int = DEFAULT_MAX_ANSWER_TOKENS,
+    max_unbroken_chars: int = DEFAULT_MAX_UNBROKEN_TOKEN_CHARS,
 ) -> tuple[TurnGuardVerdict, str]:
     """Fast, zero-model length guard on whitespace-tokenized candidate answer."""
     tokens = answer_text.strip().split()
+    for token in tokens:
+        if (
+            len(token) > max_unbroken_chars
+            and not _is_url_token(token)
+            and not _is_spaceless_script_token(token)
+        ):
+            return (
+                TurnGuardVerdict.TOO_SHORT,
+                "Your text could not be read as an answer because it has no spaces. "
+                "Please write your response as normal words separated by spaces.",
+            )
     count = len(tokens)
     if count < min_tokens:
         return (

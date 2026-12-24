@@ -406,6 +406,38 @@ def test_code_guard_length_bounds() -> None:
     assert v_ok == TurnGuardVerdict.PASS
 
 
+def test_code_guard_unbroken_string_without_spaces() -> None:
+    # Unbroken ASCII string > 200 chars -> blocked with no-spaces message, not "too short"
+    v_unbroken, msg = check_code_guard("a" * 2400)
+    assert v_unbroken == TurnGuardVerdict.TOO_SHORT
+    assert "no spaces" in msg.lower()
+    assert "too short" not in msg.lower()
+
+    # Unbroken run > 200 chars embedded in multi-word answer -> also blocked
+    v_embedded, msg_embedded = check_code_guard(f"Here is my answer {'x' * 201} end")
+    assert v_embedded == TurnGuardVerdict.TOO_SHORT
+    assert "no spaces" in msg_embedded.lower()
+
+    # Exactly 200 chars in a multi-word answer -> allowed
+    v_boundary, _ = check_code_guard(f"Here is {'x' * 200} end")
+    assert v_boundary == TurnGuardVerdict.PASS
+
+    # Long URL > 200 chars in a multi-word answer -> allowed
+    long_url = "https://example.com/" + "a" * 220
+    v_url, _ = check_code_guard(f"See documentation at {long_url} for details.")
+    assert v_url == TurnGuardVerdict.PASS
+
+    # Spaceless scripts (Chinese, Japanese, Thai) > 200 chars -> not rejected for missing spaces
+    for text in (
+        "数据库索引可以显著提高查询性能" * 20,
+        "データベースのインデックスはクエリ性能を向上させます" * 15,
+        "ดัชนีฐานข้อมูลช่วยเพิ่มความเร็วในการค้นหาข้อมูลได้อย่างมาก" * 10,
+    ):
+        verdict, msg_script = check_code_guard(text)
+        assert "no spaces" not in msg_script.lower()
+        assert verdict == TurnGuardVerdict.TOO_SHORT  # single token still hits min_tokens
+
+
 @pytest.mark.asyncio
 async def test_code_guard_blocks_with_zero_model_calls() -> None:
     card = _sample_card()
