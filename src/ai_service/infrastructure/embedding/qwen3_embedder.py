@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import math
 import threading
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from ai_service.infrastructure.cpu_priority import CpuPriorityGate
 
 QWEN3_QUERY_INSTRUCTION = (
     "Instruct: Given a web search query, retrieve relevant passages that answer the query\n"
@@ -43,14 +46,20 @@ class Qwen3CpuEmbedder:
         *,
         dim: int = 512,
         batch_size: int = 32,
+        bulk_batch_size: int = 4,
         max_seq_length: int = 1024,
         model_id: str | None = None,
+        priority_gate: CpuPriorityGate | None = None,
     ) -> None:
+        if bulk_batch_size < 1:
+            raise ValueError("bulk_batch_size must be >= 1")
         self._model_path = str(model_path)
         self._dim = dim
         self._batch_size = batch_size
+        self._bulk_batch_size = bulk_batch_size
         self._max_seq_length = max_seq_length
         self._model_id = model_id or f"qwen3-0.6b-d{dim}"
+        self._priority_gate = priority_gate
         self._model: Any = None
         self._load_lock = threading.Lock()
         self._infer_lock = threading.Lock()
@@ -81,24 +90,68 @@ class Qwen3CpuEmbedder:
         self.load()
         self._encode_sync(["warmup"])
 
-    def _encode_sync(self, texts: list[str]) -> list[list[float]]:
+    def _encode_sync(
+        self,
+        texts: list[str],
+        cancel_event: threading.Event | None = None,
+    ) -> list[list[float]]:
         if not texts:
             return []
         self.load()
-        with self._infer_lock:
-            raw = self._model.encode(
-                texts,
-                batch_size=self._batch_size,
-                convert_to_numpy=True,
-                normalize_embeddings=False,
-                show_progress_bar=False,
+
+        if len(texts) == 1:
+            gate_ctx = (
+                self._priority_gate.interactive()
+                if self._priority_gate is not None
+                else contextlib.nullcontext()
             )
-        normed = truncate_and_normalize(raw, dim=self._dim)
-        return [row.tolist() for row in normed]
+            with gate_ctx, self._infer_lock:
+                raw = self._model.encode(
+                    texts,
+                    batch_size=self._batch_size,
+                    convert_to_numpy=True,
+                    normalize_embeddings=False,
+                    show_progress_bar=False,
+                )
+            normed = truncate_and_normalize(raw, dim=self._dim)
+            return [row.tolist() for row in normed]
+
+        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        results: list[list[float]] = [[] for _ in range(len(texts))]
+        step = self._bulk_batch_size
+
+        for start in range(0, len(order), step):
+            if cancel_event is not None and cancel_event.is_set():
+                return []
+            if self._priority_gate is not None:
+                self._priority_gate.wait_for_turn()
+            if cancel_event is not None and cancel_event.is_set():
+                return []
+
+            batch_indices = order[start : start + step]
+            batch_texts = [texts[i] for i in batch_indices]
+            with self._infer_lock:
+                raw = self._model.encode(
+                    batch_texts,
+                    batch_size=len(batch_texts),
+                    convert_to_numpy=True,
+                    normalize_embeddings=False,
+                    show_progress_bar=False,
+                )
+            normed = truncate_and_normalize(raw, dim=self._dim)
+            for orig_idx, row in zip(batch_indices, normed, strict=True):
+                results[orig_idx] = row.tolist()
+
+        return results
 
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """Embed document/passage texts (no instruction prefix)."""
-        return await asyncio.to_thread(self._encode_sync, list(texts))
+        cancel_event = threading.Event()
+        try:
+            return await asyncio.to_thread(self._encode_sync, list(texts), cancel_event)
+        except asyncio.CancelledError:
+            cancel_event.set()
+            raise
 
     async def embed_query(self, query: str) -> list[float]:
         """Embed a search query with the Qwen3 instruction prefix."""

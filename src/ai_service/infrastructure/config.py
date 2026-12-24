@@ -78,6 +78,11 @@ class Settings(BaseSettings):
         ge=64,
         le=512,
     )
+    rerank_batch_size: int = Field(
+        default=16,
+        alias="RERANK_BATCH_SIZE",
+        ge=1,
+    )
     rerank_dtype: Literal["auto", "float32", "bfloat16"] = Field(
         default="auto",
         alias="RERANK_DTYPE",
@@ -93,10 +98,12 @@ class Settings(BaseSettings):
         alias="EMBED_MODEL_PATH",
     )
     embed_dim: int = Field(default=512, alias="EMBED_DIM", ge=1)
+    embed_bulk_batch_size: int = Field(default=4, alias="EMBED_BULK_BATCH_SIZE", ge=1)
 
     # Policy & retrieval thresholds (tau, tau_off, theta, k)
     policy_tau: float = Field(default=0.65, alias="POLICY_TAU", ge=0.0, le=1.0)
-    policy_tau_off: float = Field(default=0.35, alias="POLICY_TAU_OFF", ge=0.0, le=1.0)
+    # Measured reranker gap: max truly off-topic score 0.016 vs real answers >= 0.059..0.784.
+    policy_tau_off: float = Field(default=0.05, alias="POLICY_TAU_OFF", ge=0.0, le=1.0)
     policy_theta: float = Field(default=0.50, alias="POLICY_THETA", ge=0.0, le=1.0)
     retrieval_top_k: int = Field(default=8, alias="RETRIEVAL_TOP_K", ge=1)
     # Online retrieval mode: "workflow" (default) or "agent" (A17 bounded tool-use variant)

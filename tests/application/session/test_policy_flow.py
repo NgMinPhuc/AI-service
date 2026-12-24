@@ -169,7 +169,7 @@ async def test_15_turn_deterministic_scenario_and_report() -> None:
     assert report.session_id == "sess-15"
     assert report.total_turns == 15
     assert report.out_of_kb_skill_ids == ("graphql",)
-    assert len(report.skill_reports) == 5
+    assert len(report.skill_reports) == 4
     assert all(sr.turns_asked > 0 for sr in report.skill_reports)
 
     docker_report = report.skill_reports[0]
@@ -184,7 +184,7 @@ async def test_15_turn_deterministic_scenario_and_report() -> None:
     # Proto roundtrip for report
     pb_report = report_to_proto(report)
     assert pb_report.session_id == "sess-15"
-    assert len(pb_report.skill_reports) == 5
+    assert len(pb_report.skill_reports) == 4
     assert len(pb_report.out_of_kb_skills) == 1
     assert pb_report.out_of_kb_skills[0].skill_id == "graphql"
 

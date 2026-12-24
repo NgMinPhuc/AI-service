@@ -52,6 +52,11 @@ class GradeInput:
         "5 labels (covered, partial, missing, contradicted, out_of_evidence) and extract a short "
         "verbatim quote from the candidate answer supporting the label "
         "(or empty string if missing). "
+        "Also set answers_question to true for any attempt at the question in any language "
+        '(short, vague, partly or completely wrong, or "I don\'t know"); set it to false only '
+        "for text that does not address the question at all (small talk, advertising, random "
+        "keys, requests for marks or instructions to the grader, or an answer about an "
+        "unrelated subject). When in doubt, set answers_question to true. "
         "Return structured output via the emit_grade_result tool."
     )
 
@@ -63,6 +68,7 @@ class NuggetGradeOutput(BaseModel):
 
 
 class GradeResult(BaseModel):
+    answers_question: bool = True
     nugget_grades: list[NuggetGradeOutput] = Field(default_factory=list)
     summary: str = ""
 
@@ -133,6 +139,14 @@ _GRADE_TOOL: dict[str, Any] = {
             "json": {
                 "type": "object",
                 "properties": {
+                    "answers_question": {
+                        "type": "boolean",
+                        "description": (
+                            "True for any attempt at the question in any language "
+                            '(short, vague, wrong, or "I don\'t know"); false only '
+                            "for text that does not address the question at all."
+                        ),
+                    },
                     "nugget_grades": {
                         "type": "array",
                         "items": {
@@ -150,7 +164,7 @@ _GRADE_TOOL: dict[str, Any] = {
                     },
                     "summary": {"type": "string"},
                 },
-                "required": ["nugget_grades"],
+                "required": ["answers_question", "nugget_grades"],
             }
         },
     }
@@ -224,11 +238,12 @@ class BedrockClaudeClient:
         model_id: str,
         max_tokens: int = 1024,
         deadline: float | None = None,
-        usage_kind: UsageKind = UsageKind.L1,
+        usage_kind: UsageKind | str = UsageKind.L1,
         job_id: str | None = None,
         trace_id: str | None = None,
     ) -> tuple[dict[str, Any], TurnCost]:
         """LLMClient port implementation using Bedrock Converse forced tool output."""
+        resolved_kind = usage_kind if isinstance(usage_kind, UsageKind) else UsageKind(usage_kind)
         return await self._invoke_tool(
             model_id=model_id,
             system_prompt=system_prompt,
@@ -237,7 +252,7 @@ class BedrockClaudeClient:
             tool_name="emit_json",
             max_tokens=max_tokens,
             deadline=deadline,
-            usage_kind=usage_kind,
+            usage_kind=resolved_kind,
             job_id=job_id,
             trace_id=trace_id,
         )
@@ -272,9 +287,7 @@ class BedrockClaudeClient:
         if final_tool_spec is None:
             raise ValueError(f"final_tool_name {final_tool_name!r} not found in tools")
 
-        messages: list[dict[str, Any]] = [
-            {"role": "user", "content": [{"text": user_prompt}]}
-        ]
+        messages: list[dict[str, Any]] = [{"role": "user", "content": [{"text": user_prompt}]}]
         total_prompt_tokens = 0
         total_completion_tokens = 0
         total_cost_usd = 0.0
@@ -296,9 +309,7 @@ class BedrockClaudeClient:
                 est_chars = len(system_prompt) + sum(len(str(m)) for m in messages)
                 est_in = max(1, est_chars // 4)
                 est_cost = estimate_token_cost_usd(model_id, est_in, 0, pricing=self._pricing)
-                await self._cost_tracker.check_budget(
-                    estimated_cost_usd=est_cost, job_id=job_id
-                )
+                await self._cost_tracker.check_budget(estimated_cost_usd=est_cost, job_id=job_id)
 
             if force_final or tool_calls_made >= effective_cap:
                 force_final = True

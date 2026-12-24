@@ -39,7 +39,7 @@ def _chunk(
 class _MockCrossEncoder:
     """Fake sentence_transformers.CrossEncoder returning deterministic raw logits."""
 
-    def __init__(self, logits: list[float]) -> None:
+    def __init__(self, logits: list[float] | dict[str, float]) -> None:
         self._logits = logits
         self.calls: list[tuple[list[tuple[str, str]], int, bool]] = []
 
@@ -51,21 +51,29 @@ class _MockCrossEncoder:
         show_progress_bar: bool = False,
     ) -> list[float]:
         self.calls.append((list(pairs), batch_size, show_progress_bar))
+        if isinstance(self._logits, dict):
+            return [self._logits[text] for _, text in pairs]
         return list(self._logits[: len(pairs)])
 
 
 @pytest.mark.asyncio
 async def test_local_reranker_orders_descending_and_applies_top_n() -> None:
-    mock_model = _MockCrossEncoder(logits=[-3.0, 2.5, 0.0])
-    reranker: Reranker = LocalCrossEncoderReranker(
-        model_path="/models/bge-reranker-v2-m3",
-        model=mock_model,
-    )
     chunks = [
         _chunk("c1", "low relevance", heading_path="Intro"),
         _chunk("c2", "high relevance", heading_path="Indexes > B-Tree"),
         _chunk("c3", "mid relevance", heading_path="Basics"),
     ]
+    mock_model = _MockCrossEncoder(
+        logits={
+            chunks[0].index_text: -3.0,
+            chunks[1].index_text: 2.5,
+            chunks[2].index_text: 0.0,
+        }
+    )
+    reranker: Reranker = LocalCrossEncoderReranker(
+        model_path="/models/bge-reranker-v2-m3",
+        model=mock_model,
+    )
 
     result = await reranker.rerank("how does b-tree index work?", chunks, top_n=2)
 
@@ -76,17 +84,63 @@ async def test_local_reranker_orders_descending_and_applies_top_n() -> None:
     assert math.isclose(result[0].score, 1.0 / (1.0 + math.exp(-2.5)), rel_tol=1e-6)
     assert math.isclose(result[1].score, 0.5, rel_tol=1e-6)
 
-    # Verify chunk.index_text (heading_path + text) was sent to CrossEncoder.predict
+    # Verify chunk.index_text (heading_path + text) was sent length-ordered to CrossEncoder.predict
     assert len(mock_model.calls) == 1
     pairs, batch_size, show_progress_bar = mock_model.calls[0]
     assert batch_size == 16
     assert show_progress_bar is False
-    assert pairs == [
-        ("how does b-tree index work?", chunks[0].index_text),
-        ("how does b-tree index work?", chunks[1].index_text),
-        ("how does b-tree index work?", chunks[2].index_text),
+    expected_sorted = sorted(chunks, key=lambda c: len(c.index_text))
+    assert pairs == [("how does b-tree index work?", c.index_text) for c in expected_sorted]
+    assert any("Indexes > B-Tree" in text for _, text in pairs)
+
+
+@pytest.mark.asyncio
+async def test_local_reranker_score_texts_preserves_original_order_and_deregisters() -> None:
+    from ai_service.infrastructure.cpu_priority import CpuPriorityGate
+
+    texts = ["very long passage text here", "a", "medium text"]
+    logits_by_text = {
+        "very long passage text here": 3.0,
+        "a": -2.0,
+        "medium text": 0.0,
+    }
+    gate = CpuPriorityGate()
+    mock_model = _MockCrossEncoder(logits=logits_by_text)
+    reranker = LocalCrossEncoderReranker(model=mock_model, priority_gate=gate)
+
+    scores = await reranker.score_texts("query", texts)
+
+    assert len(scores) == 3
+    assert scores[0] > scores[2] > scores[1]
+    assert [t for _, t in mock_model.calls[0][0]] == [
+        "a",
+        "medium text",
+        "very long passage text here",
     ]
-    assert "Indexes > B-Tree" in pairs[1][1]
+    assert gate.interactive_count == 0
+
+
+@pytest.mark.asyncio
+async def test_local_reranker_exception_deregisters_priority_gate() -> None:
+    from ai_service.infrastructure.cpu_priority import CpuPriorityGate
+
+    class _FailingModel:
+        def predict(
+            self,
+            pairs: list[tuple[str, str]],
+            *,
+            batch_size: int = 16,
+            show_progress_bar: bool = False,
+        ) -> list[float]:
+            raise RuntimeError("boom")
+
+    gate = CpuPriorityGate()
+    reranker = LocalCrossEncoderReranker(model=_FailingModel(), priority_gate=gate)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await reranker.score_texts("q", ["text"])
+
+    assert gate.interactive_count == 0
 
 
 @pytest.mark.asyncio

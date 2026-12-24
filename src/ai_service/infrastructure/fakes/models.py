@@ -129,6 +129,8 @@ class FakeLLMClient:
         user_prompt: str,
         model_id: str,
         max_tokens: int = 1024,
+        usage_kind: str = "L1",
+        trace_id: str | None = None,
     ) -> tuple[dict[str, Any], TurnCost]:
         digest = hashlib.sha256(f"{model_id}|{system_prompt}|{user_prompt}".encode()).hexdigest()
         cost = TurnCost(
@@ -148,6 +150,7 @@ class FakeLLMClient:
         chosen_label = labels[int(digest[:2], 16) % len(labels)]
         payload: dict[str, Any] = {
             "hash": digest[:12],
+            "answers_question": True,
             "label": chosen_label.value,
             "nugget_grades": [
                 {"nugget_id": "n-1", "label": chosen_label.value, "quote": ""},

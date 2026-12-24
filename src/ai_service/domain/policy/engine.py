@@ -176,6 +176,22 @@ def snapshot_card(
     )
 
 
+def skill_turn_cap(state: SessionState, config: PolicyConfig | None = None) -> int:
+    """Return the turns allowed per skill (POLICY.md §3).
+
+    A short session spreads its turns over the queued skills, with at least a main question and
+    a follow-up each. With few skills the cap grows so the session can still use every turn.
+    A single-skill session may spend all its turns on that skill.
+    """
+    cfg = config or PolicyConfig()
+    if len(state.skill_queue) == 1:
+        return max(1, state.max_turns)
+    if state.max_turns > cfg.short_session_max_turns or not state.skill_queue:
+        return cfg.max_turns_per_skill
+    fair_share = -(-state.max_turns // len(state.skill_queue))
+    return max(cfg.short_session_min_turns_per_skill, fair_share)
+
+
 def decide_next_action(
     state: SessionState,
     turn_evidences: Sequence[NuggetEvidence],
@@ -185,11 +201,13 @@ def decide_next_action(
 
     Returns `(action, target_nugget_id)`:
       - Session end if `total_turns >= max_turns` or no remaining skills.
+      - Short session, cap reached and another skill queued -> `SWITCH_SKILL`
       - 1. Core nugget `CONTRADICTED` -> `DIAGNOSE`
       - 2. Core nugget `MISSING` or `PARTIAL` -> `PROBE`
       - 3. Otherwise (no diagnose/probe pending):
           - `SWITCH_SKILL` (or `END_SESSION` if last skill) if `variance < threshold`
-            or `turns_asked >= max_turns_per_skill`.
+            or `turns_asked >= skill_turn_cap(state)`. A single-skill session ignores the
+            variance: there is nothing to switch to, and the user chose the number of turns.
           - Else -> `ADVANCE`.
     """
     cfg = config or PolicyConfig()
@@ -204,6 +222,16 @@ def decide_next_action(
     skill_state = state.skill_states.get(current_skill_id)
     if skill_state is None:
         return PolicyAction.END_SESSION, None
+
+    turn_cap = skill_turn_cap(state, cfg)
+    has_next_skill = state.current_skill_index + 1 < len(state.skill_queue)
+    # In a short session the cap also stops follow-ups, so the next skill gets its turn.
+    if (
+        state.max_turns <= cfg.short_session_max_turns
+        and has_next_skill
+        and skill_state.turns_asked >= turn_cap
+    ):
+        return PolicyAction.SWITCH_SKILL, None
 
     # At most one follow-up per main card: skip PROBE/DIAGNOSE after a follow-up turn.
     is_follow_up = state.current_card is not None and state.current_card.kind in (
@@ -226,11 +254,10 @@ def decide_next_action(
 
     # 3. Switch skill when Var < threshold or T_max reached (only if no diagnose/probe pending)
     should_switch = (
-        skill_state.beta.variance < cfg.variance_threshold
-        or skill_state.turns_asked >= cfg.max_turns_per_skill
-    )
+        len(state.skill_queue) > 1 and skill_state.beta.variance < cfg.variance_threshold
+    ) or skill_state.turns_asked >= turn_cap
     if should_switch:
-        if state.current_skill_index + 1 >= len(state.skill_queue):
+        if not has_next_skill:
             return PolicyAction.END_SESSION, None
         return PolicyAction.SWITCH_SKILL, None
 

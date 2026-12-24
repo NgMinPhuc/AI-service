@@ -151,6 +151,7 @@ def _build_fixture_cards_and_chunks() -> tuple[list[Card], dict[str, Chunk]]:
 class _ControllableLLM:
     def __init__(self) -> None:
         self.next_label = "covered"
+        self.next_answers_question = True
         self.delay_seconds = 0.0
         self.fail = False
 
@@ -197,7 +198,7 @@ class _ControllableLLM:
             for n in ctx["rubric_nuggets"]
         ]
         return (
-            {"nugget_grades": grades},
+            {"answers_question": self.next_answers_question, "nugget_grades": grades},
             TurnCost(
                 prompt_tokens=100,
                 completion_tokens=30,
@@ -219,7 +220,7 @@ class _ControllableReranker(FakeReranker):
         *,
         top_n: int = 5,
     ) -> list[Chunk]:
-        score = 0.05 if self.force_off_topic else 0.90
+        score = 0.01 if self.force_off_topic else 0.90
         scored = [replace(c, score=score) for c in chunks]
         return scored[:top_n]
 
@@ -361,6 +362,8 @@ async def test_e2e_init_turn_variants_and_report(grpc_env: Any) -> None:
 
     # 3. Off-topic x2 -> 1st REPEAT, 2nd advances with MISSING
     reranker.force_off_topic = True
+    llm.next_label = "missing"
+    llm.next_answers_question = False
     t_off1 = await stub.ConductTurn(
         session_service_pb2.ConductTurnRequest(
             request_id="r-off-1",
@@ -383,6 +386,8 @@ async def test_e2e_init_turn_variants_and_report(grpc_env: Any) -> None:
     assert len(t_off2.turn_evidences) == 1
     assert t_off2.turn_evidences[0].label == common_pb2.NUGGET_LABEL_MISSING
     reranker.force_off_topic = False
+    llm.next_label = "covered"
+    llm.next_answers_question = True
 
     # 4. Injection -> GUARD_VERDICT_INJECTION
     t_inj = await stub.ConductTurn(
