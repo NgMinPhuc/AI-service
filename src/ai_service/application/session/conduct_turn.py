@@ -103,10 +103,12 @@ _DECLINE_CLAUSE_SPLIT_RE = re.compile(
 )
 _DECLINE_EDGE_PUNCT_RE = re.compile(r"^[\s\"'()\[\]\-–—]+|[\s\"'()\[\]\-–—]+$")
 _DECLINE_WS_RE = re.compile(r"\s+")
+# A decline is short. Longer text is never matched, which also bounds the pattern cost.
+_MAX_DECLINE_CHARS = 300
 
 _EN_FILLER_RE = re.compile(
     r"^(?:sorry|i'?m\s+sorry|i\s+am\s+sorry|my\s+apologies|apologies|"
-    r"thank\s+you|thanks|honestly|frankly|actually|unfortunately|"
+    r"please|thank\s+you|thanks|honestly|frankly|actually|unfortunately|"
     r"to\s+be\s+honest|tbh|well|hmm+|um+|uh+)$"
 )
 _VI_FILLER_RE = re.compile(
@@ -124,40 +126,56 @@ _EN_OBJ = (
     r"yet|before|previously|in\s+detail|in\s+depth|very\s+well|well|either|enough|"
     r"to\s+(?:this|that|the)(?:\s+question|\s+one)?|right\s+now|off\s+the\s+top\s+of\s+my\s+head|honestly|really))*"
 )
+_EN_POLITE_BEFORE = (
+    r"(?:please\s+)?"
+    r"(?:(?:can\s+we|could\s+we|may\s+we|let'?s|let\s+us|"
+    r"(?:i|we)(?:'ll|\s+will|'d|\s+would)(?:\s+like\s+to)?)\s+)?"
+    r"(?:please\s+)?"
+)
+_EN_POLITE_AFTER = r"(?:\s+please)?(?:\s+(?:thanks|thank\s+you))?"
 _EN_NON_ANSWER_PATTERNS = (
     re.compile(
         rf"^{_EN_PREFIX}(?:(?:i|we)\s+)?(?:(?:really|honestly)\s+)?"
         rf"(?:do\s+not|don't|dont)\s+(?:really\s+)?"
         rf"(?:know|remember|recall|understand|"
         rf"have\s+(?:an?\s+answer|any\s+idea|much\s+idea|a\s+clue|(?:any\s+)?experience))"
-        rf"{_EN_OBJ}$"
+        rf"{_EN_OBJ}{_EN_POLITE_AFTER}$"
     ),
     re.compile(
         rf"^{_EN_PREFIX}(?:(?:i(?:'m|\s+am)|we(?:'re|\s+are))\s+)?"
         rf"(?:not\s+(?:really\s+|very\s+|too\s+|so\s+|entirely\s+|quite\s+)?"
         rf"(?:sure|certain|familiar|confident|clear)|unsure|unfamiliar|clueless|"
-        rf"drawing\s+a\s+blank){_EN_OBJ}$"
+        rf"drawing\s+a\s+blank){_EN_OBJ}{_EN_POLITE_AFTER}$"
     ),
     re.compile(
         rf"^{_EN_PREFIX}(?:(?:i|we)\s+have\s+)?(?:no\s+idea|no\s+clue|not\s+a\s+clue|idk|"
         rf"(?:no|little|zero|not\s+much)\s+(?:hands[- ]on\s+)?"
-        rf"(?:experience|exposure|knowledge|background|answer)){_EN_OBJ}$"
+        rf"(?:experience|exposure|knowledge|background|answer)){_EN_OBJ}{_EN_POLITE_AFTER}$"
     ),
     re.compile(
         rf"^{_EN_PREFIX}(?:(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+)?"
         rf"(?:never|not|haven't|have\s+not)\s+(?:really\s+)?"
         rf"(?:used|worked(?:\s+with|\s+on)?|done|tried|seen|heard(?:\s+of|\s+about)?|"
         rf"dealt(?:\s+with)?|touched|implemented|built|configured|encountered|"
-        rf"studied|learned){_EN_OBJ}$"
+        rf"studied|learned){_EN_OBJ}{_EN_POLITE_AFTER}$"
     ),
     re.compile(
         rf"^{_EN_PREFIX}(?:(?:i|we)\s+)?"
         rf"(?:can't|cannot|can\s+not|couldn't|could\s+not|(?:am|are)\s+unable\s+to|unable\s+to)\s+"
-        rf"(?:really\s+)?(?:answer|explain|recall|remember|say|tell|help){_EN_OBJ}$"
+        rf"(?:really\s+)?(?:answer|explain|recall|remember|say|tell|help)"
+        rf"{_EN_OBJ}{_EN_POLITE_AFTER}$"
     ),
     re.compile(
-        rf"^{_EN_PREFIX}(?:(?:i(?:'ll|\s+will|'d|\s+would)?|we(?:'ll|\s+will|'d|\s+would)?)\s+"
-        rf"(?:like\s+to\s+)?)?(?:skip|pass(?:\s+on)?){_EN_OBJ}$"
+        rf"^{_EN_PREFIX}{_EN_POLITE_BEFORE}"
+        rf"(?:skip|pass(?:\s+on)?){_EN_OBJ}{_EN_POLITE_AFTER}$"
+    ),
+    re.compile(
+        rf"^{_EN_PREFIX}{_EN_POLITE_BEFORE}"
+        rf"(?:move\s+on(?:\s+to\s+(?:the\s+)?(?:next\s+(?:question|one|topic)|"
+        rf"another\s+(?:question|one|topic)))?|"
+        rf"go\s+(?:on\s+)?to\s+(?:the\s+)?(?:next\s+(?:question|one|topic)|"
+        rf"another\s+(?:question|one|topic))|"
+        rf"(?:the\s+)?next\s+(?:question|one)){_EN_POLITE_AFTER}$"
     ),
 )
 
@@ -172,7 +190,7 @@ _VI_OBJ = (
     r"(?:\s+(?:cai\s+nay|dieu\s+nay|van\s+de\s+nay|phan\s+nay|cau\s+nay|cau\s+hoi\s+nay|"
     r"chu\s+de\s+nay|kien\s+thuc\s+nay|cong\s+nghe\s+nay|mang\s+nay|noi\s+dung\s+nay|"
     r"no|nay|do|day|gi|nhieu|ro|lam|qua|bao\s+gio|truoc\s+day|lan\s+nao|het|ca|dau|"
-    r"a|nha|nhe|luon))*"
+    r"giup\s+(?:em|toi|minh)|di|voi|a|nha|nhe|luon))*"
 )
 _VI_NON_ANSWER_PATTERNS = (
     re.compile(
@@ -190,6 +208,13 @@ _VI_NON_ANSWER_PATTERNS = (
         rf"hoc|tim\s+hieu|trien\s+khai|gap|trai\s+qua|lam\s+viec){_VI_OBJ}$"
     ),
     re.compile(rf"^{_VI_PREFIX}(?:cho\s+(?:em|toi|minh)\s+)?(?:bo\s+qua|pass|skip){_VI_OBJ}$"),
+    re.compile(
+        rf"^{_VI_PREFIX}(?:cho\s+(?:em|toi|minh)\s+)?"
+        rf"(?:(?:chuyen(?:\s+sang)?|qua|sang)\s+"
+        rf"(?:cau(?:\s+hoi)?\s+(?:khac|tiep\s+theo|sau)|phan\s+tiep\s+theo)|"
+        rf"cau(?:\s+hoi)?\s+(?:tiep\s+theo|khac))"
+        rf"(?:\s+(?:giup\s+(?:em|toi|minh)|cho\s+(?:em|toi|minh)|di|voi|nhe|nha|a|cam\s+on))*$"
+    ),
 )
 
 
@@ -219,6 +244,8 @@ def is_honest_decline(answer_text: str) -> bool:
     (English or Vietnamese, with or without diacritics) or a short filler such as
     'sorry', and at least one clause must be a non-answer.
     """
+    if len(answer_text) > _MAX_DECLINE_CHARS:
+        return False
     normalized = _normalize_for_decline_check(answer_text)
     if not normalized:
         return False
@@ -524,6 +551,7 @@ async def conduct_turn(
         )
 
     active_card = state.current_card
+    honest_decline = is_honest_decline(answer_text)
 
     # Step 3: Code guard (length check, zero model calls).
     with _tracer.start_as_current_span("turn.code_guard"):
@@ -533,6 +561,8 @@ async def conduct_turn(
             min_tokens=min_answer_tokens,
             max_tokens=max_answer_tokens,
         )
+        if code_verdict == TurnGuardVerdict.TOO_SHORT and honest_decline:
+            code_verdict, code_msg = TurnGuardVerdict.PASS, ""
         step_ms["code_guard"] = int((time.perf_counter() - t0) * 1000)
 
     if code_verdict != TurnGuardVerdict.PASS:
@@ -769,14 +799,18 @@ async def conduct_turn(
                             (time.perf_counter() - t_extra) * 1000
                         )
 
-        if reranker_low_score and is_honest_decline(answer_text):
+        if reranker_low_score and honest_decline:
             reranker_low_score = False
 
         return reranker_low_score, best_score, evidence
 
     reranker_low_score, best_rerank_score, evidence_chunks = await _run_retrieval_and_rerank()
 
-    g1_verdict, g1_reason, g1_cost = await _run_g1()
+    if honest_decline:
+        g1_verdict, g1_reason, g1_cost = GuardVerdict.ALLOW, "honest_decline", TurnCost()
+        step_ms["g1"] = 0
+    else:
+        g1_verdict, g1_reason, g1_cost = await _run_g1()
 
     if g1_verdict == GuardVerdict.BLOCK:
         msg = (
