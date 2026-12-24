@@ -103,6 +103,8 @@ _DECLINE_CLAUSE_SPLIT_RE = re.compile(
 )
 _DECLINE_EDGE_PUNCT_RE = re.compile(r"^[\s\"'()\[\]\-–—]+|[\s\"'()\[\]\-–—]+$")
 _DECLINE_WS_RE = re.compile(r"\s+")
+# A decline is short. Longer text is never matched, which also bounds the pattern cost.
+_MAX_DECLINE_CHARS = 300
 
 _EN_FILLER_RE = re.compile(
     r"^(?:sorry|i'?m\s+sorry|i\s+am\s+sorry|my\s+apologies|apologies|"
@@ -242,6 +244,8 @@ def is_honest_decline(answer_text: str) -> bool:
     (English or Vietnamese, with or without diacritics) or a short filler such as
     'sorry', and at least one clause must be a non-answer.
     """
+    if len(answer_text) > _MAX_DECLINE_CHARS:
+        return False
     normalized = _normalize_for_decline_check(answer_text)
     if not normalized:
         return False

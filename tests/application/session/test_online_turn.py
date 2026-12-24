@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from dataclasses import replace
 from typing import Any
 
@@ -1971,3 +1972,11 @@ async def test_r11_mixed_decline_and_injection_still_blocked() -> None:
     assert guard.calls == 1
     assert llm.calls == 0
     assert res.turn_evidences == ()
+
+
+def test_r11_long_repeated_text_is_not_a_decline_and_is_fast() -> None:
+    """The decline check runs before the length guard, so hostile long text must be cheap."""
+    started = time.perf_counter()
+    assert not is_honest_decline("xin lỗi " + "thật sự " * 3000 + "zz")
+    assert not is_honest_decline("I don't know. " * 200)
+    assert time.perf_counter() - started < 0.5
