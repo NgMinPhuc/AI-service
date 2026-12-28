@@ -1062,27 +1062,99 @@ async def test_revise_keeps_supported_nuggets_and_requests_only_replacements() -
     assert "Coroutines suspend at await points." in nugget_texts
     assert "Tasks support cancellation and timeouts." in nugget_texts
     assert "BAD_NUGGET from c1 that fails verification." not in nugget_texts
-    # Revision prompt asked for max_nuggets(5) - kept(2) = 3 replacement nuggets
+    # One nugget failed and two were kept, so exactly one replacement is needed
     # and preferred chunks not cited by failed nugget (c2, c3)
-    assert "Generate ONLY 3 replacement rubric nuggets" in llm.prompts[1]
+    assert "at least 1 and at most 1 replacement rubric nuggets" in llm.prompts[1]
     assert "c2, c3" in llm.prompts[1]
 
 
-def test_draft_prompt_requests_five_nuggets_and_evidence_quote() -> None:
+def test_draft_prompt_requests_only_needed_nuggets_and_evidence_quote() -> None:
     from ai_service.application.card_build.prompts import (
         L2_DRAFT_SYSTEM_PROMPT,
         build_draft_user_prompt,
     )
 
-    assert "exactly 5" in L2_DRAFT_SYSTEM_PROMPT
+    assert "exactly 5" not in L2_DRAFT_SYSTEM_PROMPT
+    assert "list of 3 to 5 objects" in L2_DRAFT_SYSTEM_PROMPT
+    assert "Never add a nugget to reach a number" in L2_DRAFT_SYSTEM_PROMPT
     assert "evidence_quote" in L2_DRAFT_SYSTEM_PROMPT
     prompt = build_draft_user_prompt(
         skill_id="python",
         heading_path="Python > Asyncio",
         chunks=[_make_chunk("c1", "text 1"), _make_chunk("c2", "text 2")],
     )
-    assert "exactly 5 rubric nuggets" in prompt
+    assert "3 to 5 rubric nuggets, only those the question needs" in prompt
     assert "evidence_quote" in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kept", "failed", "expected"),
+    [
+        (3, 1, "at least 0 and at most 1 replacement"),
+        (4, 1, "at least 0 and at most 1 replacement"),
+        (1, 3, "at least 2 and at most 3 replacement"),
+        (0, 5, "at least 3 and at most 5 replacement"),
+    ],
+)
+async def test_revise_replaces_failed_nuggets_without_padding(
+    kept: int, failed: int, expected: str
+) -> None:
+    result, llm = await _revise(kept=kept, failed=failed)
+    assert expected in llm.prompts[0]
+    assert len(result["draft_nuggets"]) == kept
+
+
+@pytest.mark.asyncio
+async def test_revise_flagged_question_keeps_all_nuggets_without_adding_any() -> None:
+    result, llm = await _revise(kept=3, failed=0, flagged=True)
+    assert "empty nuggets list" in llm.prompts[0]
+    assert "replacement rubric nuggets" not in llm.prompts[0]
+    assert result["draft_question"] == "How does the event loop schedule tasks?"
+    assert len(result["draft_nuggets"]) == 3
+
+
+async def _revise(*, kept: int, failed: int, flagged: bool = False) -> tuple[Any, ScriptedLLM]:
+    chunk = _make_chunk("c1", "The event loop schedules tasks cooperatively.")
+    llm = ScriptedLLM(
+        [
+            {
+                "question_text": "How does the event loop schedule tasks?",
+                "difficulty": 3,
+                "nuggets": [],
+            }
+        ]
+    )
+    deps = CardBuildDeps(
+        retriever=FakeRetriever(scoped_chunks=[chunk]),
+        reranker=None,
+        llm=llm,
+        verifier=ScriptedVerifier(),
+        embedder=FakeEmbedder(),
+        card_bank=InMemoryCardBank(),
+    )
+    verdicts = ["supported"] * kept + ["contradicted"] * failed
+    state: Any = {
+        "skill_id": "python",
+        "heading_path": "Python > Asyncio",
+        "chunks": [chunk],
+        "draft_question": "What is the event loop?",
+        "verified_nuggets": [
+            {
+                "text": f"Point {i}",
+                "importance": "core",
+                "chunk_ids": ["c1"],
+                "evidence_quote": "",
+                "probe_question": "",
+                "diagnose_question": "",
+                "verdict": verdict,
+                "reason": "",
+            }
+            for i, verdict in enumerate(verdicts)
+        ],
+        "raw_metadata": {"question_flagged": flagged},
+    }
+    return await node_revise(state, deps), llm
 
 
 @pytest.mark.asyncio

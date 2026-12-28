@@ -799,7 +799,12 @@ async def node_revise(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
         if n["verdict"] == "supported"
     ]
     failed_nuggets = [n for n in verified_nuggets if n["verdict"] != "supported"]
-    needed = max(0, deps.config.max_nuggets - len(kept_nuggets))
+    # Replace failed nuggets only; refilling to max_nuggets would pad the card again.
+    min_needed = max(0, deps.config.min_nuggets - len(kept_nuggets))
+    needed = min(
+        max(min_needed, len(failed_nuggets)),
+        max(0, deps.config.max_nuggets - len(kept_nuggets)),
+    )
 
     raw_existing_question = state.get("draft_question", "")
     existing_question = (
@@ -856,6 +861,7 @@ async def node_revise(state: CardBuildState, deps: CardBuildDeps) -> CardBuildSt
         chunks=ordered_chunks,
         revision_feedback=feedback,
         replacement_count=needed,
+        min_replacement_count=min_needed,
         kept_nuggets=[n["text"] for n in kept_nuggets],
         preferred_chunk_ids=[c.chunk_id for c in preferred_chunks],
         existing_question="" if question_flagged else existing_question,

@@ -14,8 +14,13 @@ L2_DRAFT_SYSTEM_PROMPT = (
     "Never refer to the interviewee in the third person (e.g. 'a candidate' or 'the candidate'), "
     "never write instructions for an interviewer, and never mention 'the provided source', "
     "'source chunks', or 'the provided documentation'. "
+    "A nugget is a point the interviewee loses marks for not saying. Include a point only if a "
+    "complete answer to this exact question must or clearly should state it. Leave out side "
+    "details, facts about one source's example, and anything off the question. Never add a "
+    "nugget to reach a number: three needed nuggets are better than five with padding. Each "
+    "nugget states one idea and none repeats another. "
     "Return valid JSON with keys: question_text (string), difficulty (integer 1-5), "
-    "and nuggets (list of exactly 5 objects, or the requested replacement count during revision). "
+    "and nuggets (list of 3 to 5 objects, or the requested replacement count during revision). "
     "Each nugget object must have: "
     "text (string), importance ('core' or 'detail'), chunk_ids (non-empty list of IDs "
     "from the provided chunks), evidence_quote (a verbatim sentence copied directly from one of "
@@ -30,6 +35,7 @@ def build_draft_user_prompt(
     chunks: list[Chunk],
     revision_feedback: str = "",
     replacement_count: int | None = None,
+    min_replacement_count: int = 0,
     kept_nuggets: Sequence[str] = (),
     preferred_chunk_ids: Sequence[str] = (),
     existing_question: str = "",
@@ -68,16 +74,20 @@ def build_draft_user_prompt(
         lines.append(revision_feedback.strip())
         lines.append("")
 
-    if replacement_count is not None:
+    if replacement_count == 0:
+        lines.append("Return the corrected question_text and an empty nuggets list.")
+    elif replacement_count is not None:
         lines.append(
-            f"Generate ONLY {replacement_count} replacement rubric nuggets "
+            f"Generate at least {min_replacement_count} and at most {replacement_count} "
+            "replacement rubric nuggets, only those the question needs "
             "(each with core/detail importance, chunk_ids subset of above, "
             "evidence_quote copied verbatim from a cited chunk, 1 probe_question, "
             "and 1 diagnose_question)."
         )
     else:
         lines.append(
-            "Generate 1 main interview question, difficulty 1-5, and exactly 5 rubric nuggets "
+            "Generate 1 main interview question, difficulty 1-5, and 3 to 5 rubric nuggets, "
+            "only those the question needs "
             "(each with core/detail importance, chunk_ids subset of above, "
             "evidence_quote copied verbatim from a cited chunk, 1 probe_question, "
             "and 1 diagnose_question)."
