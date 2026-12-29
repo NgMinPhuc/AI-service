@@ -6,7 +6,6 @@ from collections.abc import Collection, Sequence
 from typing import Protocol
 
 from ai_service.domain.models import Card, CardKind
-from ai_service.domain.policy.similarity import cosine_similarity
 
 
 class CardPicker(Protocol):
@@ -26,7 +25,6 @@ class CardPicker(Protocol):
         prior_exclude_ids: Collection[str] = (),
         parent_card_id: str | None = None,
         target_nugget_id: str | None = None,
-        cv_embeddings: Sequence[Sequence[float]] = (),
     ) -> Card | None:
         """Pick best matching non-rejected card (reuses prior_exclude_ids if unasked exhausted)."""
         ...
@@ -52,7 +50,6 @@ def select_card_from_pool(
     prior_exclude_ids: Collection[str] = (),
     parent_card_id: str | None = None,
     target_nugget_id: str | None = None,
-    cv_embeddings: Sequence[Sequence[float]] = (),
 ) -> Card | None:
     """Deterministic card selection over an in-memory sequence of cards.
 
@@ -64,9 +61,7 @@ def select_card_from_pool(
       4. Prefer cards NOT in `prior_exclude_ids` (asked in prior sessions); only reuse
          them when the unasked bank is exhausted (POLICY "trừ khi hết thẻ").
       5. Prefer cards matching `parent_card_id` (if given) and/or containing `target_nugget_id`.
-      6. Rank by closest `abs(card.difficulty - difficulty)`, then difficulty.
-      7. Among cards still tied, prefer the one closest to any CV passage in
-         `cv_embeddings`, then `card_id`. The CV never changes skill or difficulty.
+      6. Rank by closest `abs(card.difficulty - difficulty)`, then difficulty, then `card_id`.
     """
     excluded = set(exclude_ids)
     prior_excluded = set(prior_exclude_ids)
@@ -86,7 +81,7 @@ def select_card_from_pool(
             return False
         return any(n.nugget_id == target_nugget_id for n in card.nuggets)
 
-    def _rule_key(card: Card) -> tuple[int, int, int, int, int]:
+    def _rule_key(card: Card) -> tuple[int, int, int, int, int, str]:
         prior_asked = 1 if card.card_id in prior_excluded else 0
         parent_mismatch = (
             0 if (parent_card_id and card.parent_card_id == parent_card_id) else 1
@@ -99,14 +94,7 @@ def select_card_from_pool(
             nugget_mismatch,
             diff_dist,
             card.difficulty,
+            card.card_id,
         )
 
-    best_key = min(_rule_key(c) for c in matching)
-    tied = [c for c in matching if _rule_key(c) == best_key]
-
-    def _cv_similarity(card: Card) -> float:
-        if not card.embedding:
-            return 0.0
-        return max((cosine_similarity(card.embedding, e) for e in cv_embeddings), default=0.0)
-
-    return min(tied, key=lambda c: (-_cv_similarity(c), c.card_id))
+    return min(matching, key=_rule_key)

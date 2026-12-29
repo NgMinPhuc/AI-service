@@ -73,9 +73,8 @@ class _StaticCardPicker:
         prior_exclude_ids: Sequence[str] = (),
         parent_card_id: str | None = None,
         target_nugget_id: str | None = None,
-        cv_embeddings: Sequence[Sequence[float]] = (),
     ) -> Card | None:
-        _ = (difficulty, prior_exclude_ids, parent_card_id, target_nugget_id, cv_embeddings)
+        _ = (difficulty, prior_exclude_ids, parent_card_id, target_nugget_id)
         excluded = set(exclude_ids)
         for card in self._cards:
             if (
