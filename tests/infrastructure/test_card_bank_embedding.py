@@ -26,7 +26,7 @@ def test_parse_halfvec() -> None:
     reason="TEST_DATABASE_URL not set (ParadeDB integration test)",
 )
 @pytest.mark.asyncio
-async def test_embedding_round_trip_and_cv_pick() -> None:
+async def test_embedding_round_trip() -> None:
     db_url = os.environ["TEST_DATABASE_URL"]
     await run_migrations(db_url, MIGRATIONS_DIR)
     bank = PostgresCardBank(db_url)
@@ -56,10 +56,6 @@ async def test_embedding_round_trip_and_cv_pick() -> None:
     assert loaded is not None
     assert loaded.question_text == "edited" and loaded.embedding == axis0
 
-    picked = await bank.pick(
-        skill_id=f"skill_{tag}", kind=CardKind.MAIN, difficulty=2, cv_embeddings=(axis1,)
-    )
-    assert picked is not None and picked.card_id == second.card_id
     listed, _ = await bank.list_cards(skill_id=f"skill_{tag}")
     assert [c.embedding for c in listed] == [axis0, axis1]
     rejected = await bank.reject_card(first.card_id, "test")

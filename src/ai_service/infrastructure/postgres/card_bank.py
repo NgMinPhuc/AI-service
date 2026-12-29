@@ -217,7 +217,6 @@ class PostgresCardBank:
         prior_exclude_ids: Collection[str] = (),
         parent_card_id: str | None = None,
         target_nugget_id: str | None = None,
-        cv_embeddings: Sequence[Sequence[float]] = (),
     ) -> Card | None:
         async with (
             await psycopg.AsyncConnection.connect(self._database_url) as conn,
@@ -250,7 +249,6 @@ class PostgresCardBank:
                 prior_exclude_ids=prior_exclude_ids,
                 parent_card_id=parent_card_id,
                 target_nugget_id=target_nugget_id,
-                cv_embeddings=cv_embeddings,
             )
 
     async def list_follow_ups(
@@ -395,7 +393,6 @@ class InMemoryCardBank:
         prior_exclude_ids: Collection[str] = (),
         parent_card_id: str | None = None,
         target_nugget_id: str | None = None,
-        cv_embeddings: Sequence[Sequence[float]] = (),
     ) -> Card | None:
         return select_card_from_pool(
             list(self._cards.values()),
@@ -406,7 +403,6 @@ class InMemoryCardBank:
             prior_exclude_ids=prior_exclude_ids,
             parent_card_id=parent_card_id,
             target_nugget_id=target_nugget_id,
-            cv_embeddings=cv_embeddings,
         )
 
     async def list_follow_ups(

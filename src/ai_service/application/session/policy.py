@@ -288,7 +288,6 @@ async def _select_next_card(
             difficulty=next_diff,
             exclude_ids=state.asked_card_ids,
             prior_exclude_ids=state.prior_asked_card_ids,
-            cv_embeddings=state.profile.cv_embeddings,
         )
         if picked is not None:
             new_skill_states = dict(state.skill_states)
@@ -318,7 +317,6 @@ async def _select_next_card(
             difficulty=next_skill_state.current_difficulty,
             exclude_ids=state.asked_card_ids,
             prior_exclude_ids=state.prior_asked_card_ids,
-            cv_embeddings=state.profile.cv_embeddings,
         )
         if picked is not None:
             return _commit_picked_card(
