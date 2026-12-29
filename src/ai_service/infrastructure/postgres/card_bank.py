@@ -19,6 +19,14 @@ def _format_halfvec(embedding: Sequence[float] | None) -> str | None:
     return "[" + ",".join(f"{x:.6f}" for x in embedding) + "]"
 
 
+def _parse_halfvec(value: object) -> tuple[float, ...] | None:
+    """Parse pgvector text output (`[0.1,0.2]`) selected as `embedding::text`."""
+    if value is None:
+        return None
+    body = str(value).strip().strip("[]")
+    return tuple(float(x) for x in body.split(",")) if body else None
+
+
 class PostgresCardBank:
     """Postgres-backed CardBank + CardPicker using psycopg3 async connections."""
 
@@ -43,7 +51,7 @@ class PostgresCardBank:
                     question_text = EXCLUDED.question_text,
                     difficulty = EXCLUDED.difficulty,
                     parent_card_id = EXCLUDED.parent_card_id,
-                    embedding = EXCLUDED.embedding,
+                    embedding = COALESCE(EXCLUDED.embedding, cards.embedding),
                     rejected_at = EXCLUDED.rejected_at,
                     rejected_reason = EXCLUDED.rejected_reason
                 """,
@@ -93,7 +101,8 @@ class PostgresCardBank:
             await cur.execute(
                 """
                 SELECT card_id, skill_ids, kind, question_text, difficulty,
-                       parent_card_id, rejected_at, rejected_reason, created_at
+                       parent_card_id, rejected_at, rejected_reason, created_at,
+                       embedding::text
                 FROM cards
                 WHERE card_id = %s
                 """,
@@ -139,7 +148,8 @@ class PostgresCardBank:
             await cur.execute(
                 f"""
                 SELECT card_id, skill_ids, kind, question_text, difficulty,
-                       parent_card_id, rejected_at, rejected_reason, created_at
+                       parent_card_id, rejected_at, rejected_reason, created_at,
+                       embedding::text
                 FROM cards
                 {where_sql}
                 ORDER BY card_id ASC
@@ -166,7 +176,8 @@ class PostgresCardBank:
                 SET rejected_at = %s, rejected_reason = %s
                 WHERE card_id = %s
                 RETURNING card_id, skill_ids, kind, question_text, difficulty,
-                          parent_card_id, rejected_at, rejected_reason, created_at
+                          parent_card_id, rejected_at, rejected_reason, created_at,
+                          embedding::text
                 """,
                 (now, reason, card_id),
             )
@@ -206,6 +217,7 @@ class PostgresCardBank:
         prior_exclude_ids: Collection[str] = (),
         parent_card_id: str | None = None,
         target_nugget_id: str | None = None,
+        cv_embeddings: Sequence[Sequence[float]] = (),
     ) -> Card | None:
         async with (
             await psycopg.AsyncConnection.connect(self._database_url) as conn,
@@ -214,7 +226,8 @@ class PostgresCardBank:
             await cur.execute(
                 """
                 SELECT card_id, skill_ids, kind, question_text, difficulty,
-                       parent_card_id, rejected_at, rejected_reason, created_at
+                       parent_card_id, rejected_at, rejected_reason, created_at,
+                       embedding::text
                 FROM cards
                 WHERE rejected_at IS NULL
                   AND %s = ANY(skill_ids)
@@ -237,6 +250,7 @@ class PostgresCardBank:
                 prior_exclude_ids=prior_exclude_ids,
                 parent_card_id=parent_card_id,
                 target_nugget_id=target_nugget_id,
+                cv_embeddings=cv_embeddings,
             )
 
     async def list_follow_ups(
@@ -254,7 +268,8 @@ class PostgresCardBank:
             await cur.execute(
                 """
                 SELECT card_id, skill_ids, kind, question_text, difficulty,
-                       parent_card_id, rejected_at, rejected_reason, created_at
+                       parent_card_id, rejected_at, rejected_reason, created_at,
+                       embedding::text
                 FROM cards
                 WHERE rejected_at IS NULL
                   AND parent_card_id = %s
@@ -315,6 +330,7 @@ class PostgresCardBank:
             rejected_at=row[6] if isinstance(row[6], datetime) else None,
             rejected_reason=str(row[7]) if row[7] is not None else None,
             created_at=row[8] if isinstance(row[8], datetime) else None,
+            embedding=_parse_halfvec(row[9]),
         )
 
 
@@ -379,6 +395,7 @@ class InMemoryCardBank:
         prior_exclude_ids: Collection[str] = (),
         parent_card_id: str | None = None,
         target_nugget_id: str | None = None,
+        cv_embeddings: Sequence[Sequence[float]] = (),
     ) -> Card | None:
         return select_card_from_pool(
             list(self._cards.values()),
@@ -389,6 +406,7 @@ class InMemoryCardBank:
             prior_exclude_ids=prior_exclude_ids,
             parent_card_id=parent_card_id,
             target_nugget_id=target_nugget_id,
+            cv_embeddings=cv_embeddings,
         )
 
     async def list_follow_ups(

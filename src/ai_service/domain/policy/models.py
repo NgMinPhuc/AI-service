@@ -152,6 +152,11 @@ class CandidateProfile:
     gap_skill_ids: tuple[str, ...] = ()
     cv_passages: tuple[CvPassage, ...] = ()
 
+    @property
+    def cv_embeddings(self) -> tuple[tuple[float, ...], ...]:
+        """Embeddings of the CV passages that have one."""
+        return tuple(p.embedding for p in self.cv_passages if p.embedding)
+
 
 @dataclass(frozen=True)
 class SessionState:
