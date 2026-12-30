@@ -85,6 +85,15 @@ class _StaticCardPicker:
                 return card
         return None
 
+    async def get_card(self, card_id: str) -> Card | None:
+        return next((c for c in self._cards if c.card_id == card_id), None)
+
+    async def list_main_cards(self, skill_ids: Sequence[str]) -> list[Card]:
+        wanted = set(skill_ids)
+        return [
+            c for c in self._cards if c.kind == CardKind.MAIN and wanted.intersection(c.skill_ids)
+        ]
+
     async def list_follow_ups(
         self,
         *,

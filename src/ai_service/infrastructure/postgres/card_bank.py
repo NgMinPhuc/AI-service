@@ -207,6 +207,26 @@ class PostgresCardBank:
             wanted = set(skill_ids)
             return {str(r[0]) for r in rows if str(r[0]) in wanted}
 
+    async def list_main_cards(self, skill_ids: Sequence[str]) -> list[Card]:
+        async with (
+            await psycopg.AsyncConnection.connect(self._database_url) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                """
+                SELECT card_id, skill_ids, kind, question_text, difficulty,
+                       parent_card_id, rejected_at, rejected_reason, created_at,
+                       embedding::text
+                FROM cards
+                WHERE rejected_at IS NULL
+                  AND kind = %s
+                  AND skill_ids && %s::text[]
+                ORDER BY card_id ASC
+                """,
+                (CardKind.MAIN.value, list(skill_ids)),
+            )
+            return [self._row_to_card(row, ()) for row in await cur.fetchall()]
+
     async def pick(
         self,
         *,
@@ -382,6 +402,19 @@ class InMemoryCardBank:
                 if sid in wanted:
                     found.add(sid)
         return found
+
+    async def list_main_cards(self, skill_ids: Sequence[str]) -> list[Card]:
+        wanted = set(skill_ids)
+        return sorted(
+            (
+                c
+                for c in self._cards.values()
+                if c.kind == CardKind.MAIN
+                and not c.is_rejected
+                and wanted.intersection(c.skill_ids)
+            ),
+            key=lambda c: c.card_id,
+        )
 
     async def pick(
         self,

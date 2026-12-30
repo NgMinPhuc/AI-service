@@ -219,7 +219,7 @@ class JdSkill(_message.Message):
     def __init__(self, skill_id: _Optional[str] = ..., required_level: _Optional[_Union[SkillLevel, str]] = ..., weight: _Optional[float] = ...) -> None: ...
 
 class CandidateProfile(_message.Message):
-    __slots__ = ("cv_id", "jd_id", "target_level", "cv_skill_ids", "jd_skills", "gap_skill_ids", "cv_passages")
+    __slots__ = ("cv_id", "jd_id", "target_level", "cv_skill_ids", "jd_skills", "gap_skill_ids", "cv_passages", "jd_title", "jd_text")
     CV_ID_FIELD_NUMBER: _ClassVar[int]
     JD_ID_FIELD_NUMBER: _ClassVar[int]
     TARGET_LEVEL_FIELD_NUMBER: _ClassVar[int]
@@ -227,6 +227,8 @@ class CandidateProfile(_message.Message):
     JD_SKILLS_FIELD_NUMBER: _ClassVar[int]
     GAP_SKILL_IDS_FIELD_NUMBER: _ClassVar[int]
     CV_PASSAGES_FIELD_NUMBER: _ClassVar[int]
+    JD_TITLE_FIELD_NUMBER: _ClassVar[int]
+    JD_TEXT_FIELD_NUMBER: _ClassVar[int]
     cv_id: str
     jd_id: str
     target_level: SkillLevel
@@ -234,4 +236,6 @@ class CandidateProfile(_message.Message):
     jd_skills: _containers.RepeatedCompositeFieldContainer[JdSkill]
     gap_skill_ids: _containers.RepeatedScalarFieldContainer[str]
     cv_passages: _containers.RepeatedCompositeFieldContainer[CvPassage]
-    def __init__(self, cv_id: _Optional[str] = ..., jd_id: _Optional[str] = ..., target_level: _Optional[_Union[SkillLevel, str]] = ..., cv_skill_ids: _Optional[_Iterable[str]] = ..., jd_skills: _Optional[_Iterable[_Union[JdSkill, _Mapping]]] = ..., gap_skill_ids: _Optional[_Iterable[str]] = ..., cv_passages: _Optional[_Iterable[_Union[CvPassage, _Mapping]]] = ...) -> None: ...
+    jd_title: str
+    jd_text: str
+    def __init__(self, cv_id: _Optional[str] = ..., jd_id: _Optional[str] = ..., target_level: _Optional[_Union[SkillLevel, str]] = ..., cv_skill_ids: _Optional[_Iterable[str]] = ..., jd_skills: _Optional[_Iterable[_Union[JdSkill, _Mapping]]] = ..., gap_skill_ids: _Optional[_Iterable[str]] = ..., cv_passages: _Optional[_Iterable[_Union[CvPassage, _Mapping]]] = ..., jd_title: _Optional[str] = ..., jd_text: _Optional[str] = ...) -> None: ...

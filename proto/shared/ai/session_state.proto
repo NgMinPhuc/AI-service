@@ -77,4 +77,7 @@ message SessionState {
   // prior_asked_card_ids tracks cards asked in previous sessions (soft-excluded: preferred
   // unasked, reused when the unasked bank for a skill is exhausted).
   repeated string prior_asked_card_ids = 15;
+  // planned_card_ids are the main cards chosen for this job at session start, at most one per
+  // skill. Empty when no plan was made; cards are then picked by the policy rules alone.
+  repeated string planned_card_ids = 16;
 }

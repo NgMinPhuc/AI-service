@@ -173,6 +173,8 @@ class SessionApplicationService:
             previously_asked_card_ids=previously_asked_card_ids,
             max_turns=max_turns if (max_turns and max_turns > 0) else None,
             config=self._policy_config,
+            llm_client=self._llm_client,
+            plan_model_id=self._l1_model_id,
         )
 
         first_question = ""

@@ -25,6 +25,7 @@ from ai_service.domain.policy import (
     snapshot_card,
     update_skill_state,
 )
+from ai_service.domain.policy.picker import pick_opening_card
 from ai_service.domain.ports import Reranker
 
 # Measured on the production reranker: right pairs >= 0.33, wrong pairs <= 0.03.
@@ -311,10 +312,12 @@ async def _select_next_card(
     for next_idx in range(state.current_skill_index + 1, len(state.skill_queue)):
         next_skill_id = state.skill_queue[next_idx]
         next_skill_state = state.skill_states[next_skill_id]
-        picked = await card_picker.pick(
+        picked = await pick_opening_card(
+            card_picker,
+            skill_index=next_idx,
             skill_id=next_skill_id,
-            kind=CardKind.MAIN,
             difficulty=next_skill_state.current_difficulty,
+            planned_card_ids=state.planned_card_ids,
             exclude_ids=state.asked_card_ids,
             prior_exclude_ids=state.prior_asked_card_ids,
         )

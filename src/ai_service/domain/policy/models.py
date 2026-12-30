@@ -151,6 +151,8 @@ class CandidateProfile:
     jd_skills: tuple[JdSkill, ...] = ()
     gap_skill_ids: tuple[str, ...] = ()
     cv_passages: tuple[CvPassage, ...] = ()
+    jd_title: str = ""
+    jd_text: str = ""  # read once at session start, never kept in the state
 
 
 @dataclass(frozen=True)
@@ -170,6 +172,8 @@ class SessionState:
     consecutive_guard_blocks: int = 0
     asked_card_ids: tuple[str, ...] = ()
     prior_asked_card_ids: tuple[str, ...] = ()
+    # planned_card_ids[i] is the opening card of skill_queue[i]; may be shorter than the queue.
+    planned_card_ids: tuple[str, ...] = ()
     session_finished: bool = False
     last_action: PolicyAction = PolicyAction.UNSPECIFIED
 
