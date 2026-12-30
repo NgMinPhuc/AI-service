@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import time
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -513,6 +513,50 @@ async def test_single_rerank_off_topic_and_evidence_split() -> None:
     assert all(
         c.chunk_id not in {"c-card-1", "__card__:card-1"} for c in turn_res.retrieved_sources
     )
+
+
+class _FixedOrderRetriever:
+    def __init__(self, chunks: list[Chunk]) -> None:
+        self._chunks = chunks
+
+    async def search(self, query: str, **_: Any) -> list[Chunk]:
+        return list(self._chunks)
+
+
+@pytest.mark.asyncio
+async def test_evidence_keeps_retrieval_order_and_is_not_reranked() -> None:
+    chunks = _sample_chunks()
+    kb = [
+        Chunk(
+            chunk_id=f"kb-{i}",
+            document_id="doc",
+            parent_id=None,
+            index_text="gil threads" if i == 4 else "other text",
+            heading_path="h",
+            skills=("python.concurrency",),
+        )
+        for i in range(5)
+    ]
+    reranker = _SpyReranker(fixed_card_score=0.9)
+
+    async def resolve_chunks(cids: Any) -> dict[str, Chunk]:
+        return {cid: chunks[cid] for cid in cids if cid in chunks}
+
+    svc = SessionApplicationService(
+        card_picker=InMemoryCardBank([_sample_card()]),
+        embedder=_SpyEmbedder(),
+        retriever=cast(Any, _FixedOrderRetriever([chunks["c-card-1"], *kb])),
+        reranker=reranker,
+        llm_client=_StubLLMClient(label="covered"),
+        guard_client=FakeGuardClient(),
+        chunk_resolver=resolve_chunks,
+    )
+    init_res = await svc.init_session(session_id="s-order", profile=_sample_profile())
+    res = await svc.conduct_turn(
+        request_id="req-order", state=init_res.state, answer_text="The GIL limits Python threads."
+    )
+    assert [c.chunk_id for c in res.retrieved_sources] == ["kb-0", "kb-1", "kb-2"]
+    assert not any(cid.startswith("kb-") for ids in reranker.all_chunk_ids for cid in ids)
 
 
 @pytest.mark.asyncio
