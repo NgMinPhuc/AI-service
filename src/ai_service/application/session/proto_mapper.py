@@ -112,6 +112,8 @@ def profile_from_proto(pb: common_pb2.CandidateProfile) -> CandidateProfile:
             )
             for p in pb.cv_passages
         ),
+        jd_title=pb.jd_title,
+        jd_text=pb.jd_text,
     )
 
 
@@ -265,6 +267,7 @@ def session_state_from_proto(
         consecutive_guard_blocks=int(pb.consecutive_guard_blocks),
         asked_card_ids=tuple(pb.asked_card_ids),
         prior_asked_card_ids=tuple(pb.prior_asked_card_ids),
+        planned_card_ids=tuple(pb.planned_card_ids),
         session_finished=bool(pb.session_finished),
         last_action=_ACTION_FROM_PB.get(pb.last_action, PolicyAction.UNSPECIFIED),
     )
@@ -297,6 +300,7 @@ def session_state_to_proto(state: SessionState) -> session_state_pb2.SessionStat
         consecutive_guard_blocks=state.consecutive_guard_blocks,
         asked_card_ids=list(state.asked_card_ids),
         prior_asked_card_ids=list(state.prior_asked_card_ids),
+        planned_card_ids=list(state.planned_card_ids),
         session_finished=state.session_finished,
         last_action=_ACTION_TO_PB.get(state.last_action, common_pb2.POLICY_ACTION_UNSPECIFIED),
     )

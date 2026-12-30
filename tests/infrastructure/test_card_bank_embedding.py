@@ -60,3 +60,7 @@ async def test_embedding_round_trip() -> None:
     assert [c.embedding for c in listed] == [axis0, axis1]
     rejected = await bank.reject_card(first.card_id, "test")
     assert rejected.embedding == axis0
+
+    await bank.save_card(replace(second, card_id=f"{tag}_f", kind=CardKind.PROBE))
+    main = await bank.list_main_cards([f"skill_{tag}", "unknown"])
+    assert [(c.card_id, c.embedding) for c in main] == [(second.card_id, axis1)]

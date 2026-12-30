@@ -156,4 +156,8 @@ message CandidateProfile {
   repeated JdSkill jd_skills = 5;
   repeated string gap_skill_ids = 6;
   repeated CvPassage cv_passages = 7;
+  // jd_title and jd_text let AI choose questions that fit the job's duties. jd_text has contact
+  // data removed and may be shortened; both are empty when the job has no text.
+  string jd_title = 8;
+  string jd_text = 9;
 }

@@ -29,6 +29,14 @@ class CardPicker(Protocol):
         """Pick best matching non-rejected card (reuses prior_exclude_ids if unasked exhausted)."""
         ...
 
+    async def get_card(self, card_id: str) -> Card | None:
+        """Return a card by id, also if it was rejected."""
+        ...
+
+    async def list_main_cards(self, skill_ids: Sequence[str]) -> list[Card]:
+        """Return non-rejected MAIN cards of any of `skill_ids`, with embeddings, no nuggets."""
+        ...
+
     async def list_follow_ups(
         self,
         *,
@@ -38,6 +46,32 @@ class CardPicker(Protocol):
     ) -> list[Card]:
         """Return non-rejected follow-up cards for `parent_card_id` and `kind`."""
         ...
+
+
+async def pick_opening_card(
+    picker: CardPicker,
+    *,
+    skill_index: int,
+    skill_id: str,
+    difficulty: int,
+    planned_card_ids: Sequence[str],
+    exclude_ids: Collection[str],
+    prior_exclude_ids: Collection[str],
+) -> Card | None:
+    """First card of a skill: the planned one if it can still be asked, otherwise by the rules."""
+    if skill_index < len(planned_card_ids):
+        planned_id = planned_card_ids[skill_index]
+        if planned_id not in exclude_ids:
+            card = await picker.get_card(planned_id)
+            if card is not None and not card.is_rejected:
+                return card
+    return await picker.pick(
+        skill_id=skill_id,
+        kind=CardKind.MAIN,
+        difficulty=difficulty,
+        exclude_ids=exclude_ids,
+        prior_exclude_ids=prior_exclude_ids,
+    )
 
 
 def select_card_from_pool(
