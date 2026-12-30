@@ -1,4 +1,4 @@
-"""Online turn orchestration: code guard -> retrieve+rerank -> G1 -> L1 (+off_topic) -> policy."""
+"""Online turn: code guard -> retrieve + on-topic rerank -> G1 -> L1 (+off_topic) -> policy."""
 
 from __future__ import annotations
 
@@ -441,7 +441,7 @@ def _main_card_context_from_state(
 
 
 def _synthesize_card_chunks(card: ActiveCardState, resolved: dict[str, Chunk]) -> list[Chunk]:
-    """Build card-side chunks for the single rerank call (KB chunks + synthesized card text)."""
+    """Build card-side chunks for the on-topic rerank call (KB chunks + synthesized card text)."""
     chunks: list[Chunk] = []
     seen: set[str] = set()
     for cid in _card_chunk_ids(card):
@@ -585,7 +585,7 @@ async def conduct_turn(
             reranker=reranker,
         )
 
-    # Steps 4 & 5: Run G1 guard and (embed -> hybrid retrieve -> single rerank) in parallel.
+    # Steps 4 & 5: Run G1 guard and (embed -> hybrid retrieve -> card rerank) in parallel.
     async def _run_g1() -> tuple[GuardVerdict, str, TurnCost]:
         with _tracer.start_as_current_span("turn.guard_g1"):
             t0 = time.perf_counter()
@@ -653,26 +653,21 @@ async def conduct_turn(
         card_chunks = _synthesize_card_chunks(active_card, resolved_card_chunks)
         card_cid_set = {c.chunk_id for c in card_chunks}
 
-        # Union (card_chunks U top_20), deduplicated by chunk_id
-        combined: list[Chunk] = []
-        seen_ids: set[str] = set()
-        for chunk in (*card_chunks, *retrieved):
-            if chunk.chunk_id not in seen_ids:
-                seen_ids.add(chunk.chunk_id)
-                combined.append(chunk)
+        # Evidence keeps the hybrid (RRF) order: reranking it lowered alpha-nDCG@10 on FreshStack.
+        evidence = [c for c in retrieved if c.chunk_id not in card_cid_set][:DEFAULT_EVIDENCE_TOP_N]
 
-        if not combined:
+        if not card_chunks:
             step_ms["rerank"] = 0
-            return False, 0.0, []
+            return False, 0.0, evidence
 
-        # 3. Single rerank call over (card_chunks U top_20)
+        # 3. Rerank only the card-side chunks, to score whether the answer is on topic
         with _tracer.start_as_current_span("turn.rerank"):
             t0 = time.perf_counter()
             try:
                 reranked = await reranker.rerank(
                     answer_text,
-                    combined,
-                    top_n=len(combined),
+                    card_chunks,
+                    top_n=len(card_chunks),
                 )
             except ExternalServiceError:
                 raise
@@ -681,8 +676,7 @@ async def conduct_turn(
             finally:
                 step_ms["rerank"] = int((time.perf_counter() - t0) * 1000)
 
-        card_scores = [c.score for c in reranked if c.chunk_id in card_cid_set]
-        evidence = [c for c in reranked if c.chunk_id not in card_cid_set][:DEFAULT_EVIDENCE_TOP_N]
+        card_scores = [c.score for c in reranked]
         best_score = max(card_scores) if card_scores else 0.0
         reranker_low_score = bool(card_scores) and best_score < tau_off
 
